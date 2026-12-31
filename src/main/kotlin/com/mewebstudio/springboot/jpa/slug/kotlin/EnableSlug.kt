@@ -38,5 +38,13 @@ annotation class EnableSlug(
      *
      * @return the class implementing [ISlugGenerator]
      */
-    val generator: KClass<out ISlugGenerator> = DefaultSlugGenerator::class
+    val generator: KClass<out ISlugGenerator> = DefaultSlugGenerator::class,
+
+    /**
+     * Refreshes the slugs of dependent entities when a related entity changes, see [SlugCascadeListener].
+     * Off by default.
+     *
+     * @return true to enable cascade updates
+     */
+    val cascade: Boolean = false
 )

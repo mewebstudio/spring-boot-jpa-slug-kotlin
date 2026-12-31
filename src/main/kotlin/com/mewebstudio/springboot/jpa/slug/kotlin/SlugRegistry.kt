@@ -9,10 +9,13 @@ object SlugRegistry {
      *
      * @param fieldName The field name on the dependent entity that holds the reference to the intermediate entity.
      * @param entityName The JPQL entity name for the dependent entity.
+     * @param sourceProperty The property of the intermediate entity that the slug is built from. If `null`, any update
+     * of the intermediate entity refreshes the slug.
      */
-    data class CascadeDependency(
+    data class CascadeDependency @JvmOverloads constructor(
         val fieldName: String,
-        val entityName: String
+        val entityName: String,
+        val sourceProperty: String? = null
     ) {
         init {
             require(SAFE_IDENTIFIER.matches(fieldName)) { "Invalid field name for slug cascade: $fieldName" }
@@ -20,30 +23,62 @@ object SlugRegistry {
         }
     }
 
-    private var slugProvider: ISlugProvider? = null
+    /** Generates the slugs of all entities in this JVM. Null until [EnableSlug] or the application has set it. */
+    private var slugProvider: ISluggableProvider? = null
 
-    /**
-     * Key: intermediate entity class (e.g. Category)
-     * Value: list of entities whose slugs depend on that intermediate entity
-     */
+    /** The entities whose slugs depend on another one, by the class of that intermediate entity (e.g. `Category`). */
     private val cascadeDependents = mutableMapOf<Class<*>, MutableList<CascadeDependency>>()
 
     /**
      * Sets the global slug provider to be used for generating slugs.
      *
-     * @param provider The [ISlugProvider] implementation to set. If `null`, the slug provider will be unset.
+     * @param provider The provider to set. If `null`, the slug provider will be unset.
+     * @since 0.1.9
      */
-    fun setSlugProvider(provider: ISlugProvider?) {
+    fun setSluggableProvider(provider: ISluggableProvider?) {
         slugProvider = provider
     }
 
     /**
      * Retrieves the global slug provider.
      *
-     * @return The [ISlugProvider] implementation currently set.
+     * @return The provider currently set. One that was set with [setSlugProvider] is returned in the new form.
+     * @throws SlugOperationException if the slug provider has not been set.
+     * @since 0.1.9
+     */
+    fun getSluggableProvider(): ISluggableProvider =
+        slugProvider ?: throw SlugOperationException("ISluggableProvider not set")
+
+    /**
+     * Sets a former provider as the global slug provider.
+     *
+     * Deprecated since 0.1.9, replaced by [setSluggableProvider]; will be removed in 1.0.0.
+     *
+     * @param provider The provider to set. If `null`, the slug provider will be unset.
+     */
+    @Suppress("DEPRECATION")
+    @Deprecated(
+        message = "Deprecated since 0.1.9, replaced by setSluggableProvider; will be removed in 1.0.0",
+        replaceWith = ReplaceWith("setSluggableProvider(provider)"),
+        level = DeprecationLevel.WARNING
+    )
+    fun setSlugProvider(provider: ISlugProvider?) = setSluggableProvider(provider?.toSluggableProvider())
+
+    /**
+     * Retrieves the global slug provider in its former form.
+     *
+     * Deprecated since 0.1.9, replaced by [getSluggableProvider]; will be removed in 1.0.0.
+     *
+     * @return The object that was set with [setSlugProvider], or one that passes on to the provider currently set.
      * @throws SlugOperationException if the slug provider has not been set.
      */
-    fun getSlugProvider(): ISlugProvider = slugProvider ?: throw SlugOperationException("ISlugProvider not set")
+    @Suppress("DEPRECATION")
+    @Deprecated(
+        message = "Deprecated since 0.1.9, replaced by getSluggableProvider; will be removed in 1.0.0",
+        replaceWith = ReplaceWith("getSluggableProvider()"),
+        level = DeprecationLevel.WARNING
+    )
+    fun getSlugProvider(): ISlugProvider = getSluggableProvider().toSlugProvider()
 
     /**
      * Registers a dependent entity that needs its slug refreshed when an intermediate entity updates.
@@ -59,13 +94,13 @@ object SlugRegistry {
 
     /**
      * Retrieves the list of dependent entities that need their slugs refreshed when the specified intermediate entity
-     * updates.
+     * updates. That includes the ones that refer to a superclass of it.
      *
      * @param clazz The class of the intermediate entity (e.g. Category).
      * @return A list of [CascadeDependency] instances describing the dependent entities and their slug
      */
     fun getCascadeDependents(clazz: Class<*>): List<CascadeDependency> =
-        cascadeDependents[clazz] ?: emptyList()
+        generateSequence(clazz) { it.superclass }.flatMap { cascadeDependents[it].orEmpty() }.toList()
 
     /**
      * Clears all registered cascade dependents. This is primarily intended for testing purposes to reset the state of
