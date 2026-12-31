@@ -33,6 +33,8 @@ import org.springframework.test.context.TestConstructor
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.postgresql.PostgreSQLContainer
+import java.sql.DriverManager
+import java.sql.SQLException
 import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
@@ -40,10 +42,17 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import javax.sql.DataSource
 
-/** One PostgreSQL server for the whole test JVM; Testcontainers removes it when the JVM exits. */
+/**
+ * One PostgreSQL server for the whole test JVM. This is the only place where a test gets a database from.
+ *
+ * Failsafe gives every integration test class a JVM of its own, so a class never meets the server or a cached
+ * application context of another one, and their order does not matter. The server starts when the first application of
+ * the JVM asks for the [properties], that is, before its context. No test stops it: Testcontainers removes it when the
+ * JVM exits.
+ */
 object Postgres {
-    /** The server. The version is one that is supported for years. */
-    private val container = PostgreSQLContainer("postgres:17-alpine").apply { start() }
+    /** The server. */
+    private val container = startServer()
 
     /** Connects a Spring application to the server. The schema is created anew for every application. */
     val properties: Map<String, String> = mapOf(
@@ -53,6 +62,30 @@ object Postgres {
         "spring.jpa.hibernate.ddl-auto" to "create",
         "spring.jpa.open-in-view" to "false"
     )
+
+    /**
+     * Starts the server and connects to it once, in the way the applications do.
+     *
+     * Testcontainers reads in the log of the server that it is ready. That does not show whether Docker forwards the
+     * port. If it does not, the applications fail with an error about the dialect of Hibernate, which hides the cause.
+     *
+     * @return The running server. The version is one that is supported for years.
+     * @throws IllegalStateException if the server cannot be reached from here.
+     */
+    private fun startServer(): PostgreSQLContainer {
+        val server = PostgreSQLContainer("postgres:17-alpine")
+        server.start()
+        try {
+            DriverManager.getConnection(server.jdbcUrl, server.username, server.password).close()
+        } catch (e: SQLException) {
+            throw IllegalStateException(
+                "PostgreSQL is ready in container ${server.containerId}, but cannot be reached at ${server.jdbcUrl}. " +
+                    "Check the port forwarding of Docker, and run the tests again",
+                e
+            )
+        }
+        return server
+    }
 }
 
 /** Declares a bean method on purpose: Spring then subclasses the class that carries [EnableSlug]. */
