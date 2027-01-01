@@ -4,25 +4,21 @@ import org.springframework.context.annotation.Import
 import kotlin.reflect.KClass
 
 /**
- * {@code @EnableSlug} is a configuration annotation that enables automatic slug generation
- * in a Spring Boot application.
+ * Enables automatic slug generation in a Spring Boot application.
  *
- * <p>This annotation imports {@link SlugAutoConfiguration} into the Spring application context
- * and optionally allows specifying a custom {@link ISlugGenerator} implementation.</p>
+ * This annotation imports [SlugAutoConfiguration] into the Spring application context. The [DefaultSlugGenerator] is
+ * used unless you name your own implementation of [ISlugGenerator].
  *
- * <p>By default, {@link ISlugGenerator} is used as a placeholder. To provide custom slug generation
- * logic, supply your own implementation of the {@code ISlugGenerator} interface.</p>
- *
- * <p><strong>Example usage:</strong></p>
- * <pre>{@code
+ * Example:
+ * ```kotlin
  * @EnableSlug(generator = CustomSlugGenerator::class)
  * @SpringBootApplication
- * class MyApplication {
- *     fun main(args: Array<String>) {
- *         SpringApplication.run(MyApplication::class.java, *args)
- *     }
+ * class MyApplication
+ *
+ * fun main(args: Array<String>) {
+ *     runApplication<MyApplication>(*args)
  * }
- * }</pre>
+ * ```
  *
  * @see ISlugGenerator
  * @see DefaultSlugGenerator
@@ -38,5 +34,13 @@ annotation class EnableSlug(
      *
      * @return the class implementing [ISlugGenerator]
      */
-    val generator: KClass<out ISlugGenerator> = DefaultSlugGenerator::class
+    val generator: KClass<out ISlugGenerator> = DefaultSlugGenerator::class,
+
+    /**
+     * Refreshes the slugs of dependent entities when a related entity changes, see [SlugCascadeListener].
+     * Off by default.
+     *
+     * @return true to enable cascade updates
+     */
+    val cascade: Boolean = false
 )

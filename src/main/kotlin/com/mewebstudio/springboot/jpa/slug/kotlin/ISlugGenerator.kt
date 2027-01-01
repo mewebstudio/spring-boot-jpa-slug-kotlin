@@ -13,11 +13,13 @@ package com.mewebstudio.springboot.jpa.slug.kotlin
  * **Example:**
  * ```
  * class CustomSlugGenerator : ISlugGenerator {
- *     override fun generate(input: String): String {
- *         return input.toLowerCase().replace("[^a-z0-9]+".toRegex(), "-").replace("^-|\$".toRegex(), "")
- *     }
+ *     override fun generate(input: String?): String? =
+ *         input?.lowercase()?.replace(Regex("[^a-z0-9]+"), "-")?.trim('-')
  * }
  * ```
+ *
+ * Implementations need a no-argument constructor. They have to return the same result for the same input, because the
+ * library also uses them to recognize the slugs it generated.
  *
  * @see EnableSlug
  */

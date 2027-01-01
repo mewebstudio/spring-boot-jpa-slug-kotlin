@@ -1,31 +1,19 @@
 package com.mewebstudio.springboot.jpa.slug.kotlin
 
 /**
- * Marks an entity field or class as the source for slug generation.
+ * The former name of [SlugSource], with the same parameters and the same meaning. An entity can use only one of them.
  *
- * **Field-level (backward compatible):**
- * ```kotlin
- * @SlugField
- * var title: String? = null
- * ```
- * The annotated field's value is used as the slug source.
+ * Deprecated since 0.1.9, replaced by [SlugSource]; will be removed in 1.0.0.
  *
- * **Class-level (multi-field):**
- * ```kotlin
- * @SlugField("title", "description")
- * class Article : ISlugSupport<Long> { ... }
- * ```
- * The listed field values are joined with [separator] before slug generation.
- *
- * **Dot-notation (related entity field):**
- * ```kotlin
- * @SlugField("category.title", "title")
- * class Article : ISlugSupport<Long> { ... }
- * ```
- * Traverses the object graph via reflection/getters. Null intermediate values skip that path.
- *
- * When both a class-level and a field-level `@SlugField` are present, class-level takes priority.
+ * @property fields    On a class: the names of the properties, or dot-notation paths into related entities. Has no
+ * effect on a property.
+ * @property separator On a class: put between the values of the [fields].
  */
+@Deprecated(
+    message = "Deprecated since 0.1.9, replaced by @SlugSource; will be removed in 1.0.0",
+    replaceWith = ReplaceWith("SlugSource", "com.mewebstudio.springboot.jpa.slug.kotlin.SlugSource"),
+    level = DeprecationLevel.WARNING
+)
 @Target(AnnotationTarget.FIELD, AnnotationTarget.CLASS)
 @Retention(AnnotationRetention.RUNTIME)
 annotation class SlugField(

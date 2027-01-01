@@ -1,12 +1,19 @@
 package com.mewebstudio.springboot.jpa.slug.kotlin
 
-import org.junit.jupiter.api.*
-import org.junit.jupiter.api.Assertions.*
-import org.mockito.Mockito.*
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.verify
+import org.mockito.Mockito.`when`
 
+/** Proves that [SlugUtil] uses the generator that was set, and complains without one. The generator is a mock. */
 @DisplayName("SlugUtil Test Suite")
 class SlugUtilTest {
+    /** Stands in for the generator of the application. */
     private val slugGenerator: ISlugGenerator = mock(ISlugGenerator::class.java)
 
     @Test
@@ -133,7 +140,7 @@ class SlugUtilTest {
     @DisplayName("Test generate with invalid input")
     fun `test generate with mixed case input`() {
         // Given
-        val input = "HeLLo WoRLd"
+        val input = "Hello WORLD"
         val expectedSlug = "hello-world"
 
         // When
@@ -148,6 +155,7 @@ class SlugUtilTest {
         verify(slugGenerator).generate(input)
     }
 
+    /** Takes the generator away again: it belongs to the whole JVM. */
     private fun resetSlugUtil() {
         val field = SlugUtil::class.java.getDeclaredField("generator")
         field.isAccessible = true

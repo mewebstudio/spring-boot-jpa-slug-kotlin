@@ -1,30 +1,22 @@
 package com.mewebstudio.springboot.jpa.slug.kotlin
 
 /**
- * Interface to be implemented by entities that support slugs.
+ * The former interface of entities with a slug. It prescribes the names of the properties for the identifier and the
+ * slug. Entities that implement it keep working.
  *
- * This interface defines the contract for entities that require a slug field,
- * typically for use in SEO-friendly URLs or human-readable identifiers.
- *
- * Implementing this interface allows the slug generation mechanism
- * (e.g., via [ISlugGenerator]) to interact with the entity's
- * identifier and slug field consistently.
- *
- * **Usage example:**
- * <pre>{@code
- * @Entity
- * class Article : ISlugSupport<Long> {
- *     var id: Long? = null
- *     var title: String? = null
- *     var slug: String? = null
- * }
- * }</pre>
+ * Deprecated since 0.1.9, replaced by [ISluggable] with [Slug]; will be removed in 1.0.0. To migrate an entity,
+ * implement [ISluggable] instead, mark the `slug` property with [Slug], and remove `override` from both properties.
  *
  * @param ID the type of the entity's identifier (e.g., [Long], [String], [java.util.UUID])
- * @see ISlugGenerator
- * @see EnableSlug
+ * @see ISluggable
+ * @see Slug
  */
-interface ISlugSupport<ID> {
+@Deprecated(
+    message = "Deprecated since 0.1.9, replaced by ISluggable with @Slug; will be removed in 1.0.0",
+    replaceWith = ReplaceWith("ISluggable", "com.mewebstudio.springboot.jpa.slug.kotlin.ISluggable"),
+    level = DeprecationLevel.WARNING
+)
+interface ISlugSupport<ID> : ISluggable {
     /**
      * The unique identifier of the entity.
      *

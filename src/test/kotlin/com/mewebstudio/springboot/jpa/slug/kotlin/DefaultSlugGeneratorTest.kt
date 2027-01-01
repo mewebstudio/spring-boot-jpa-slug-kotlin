@@ -4,8 +4,10 @@ import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 
+/** Proves what [DefaultSlugGenerator] makes of a text. Runs without Spring and without a database. */
 @DisplayName("DefaultSlugGenerator Test Suite")
 class DefaultSlugGeneratorTest {
+    /** The generator under test. */
     private val slugGenerator: ISlugGenerator = DefaultSlugGenerator()
 
     @Test
