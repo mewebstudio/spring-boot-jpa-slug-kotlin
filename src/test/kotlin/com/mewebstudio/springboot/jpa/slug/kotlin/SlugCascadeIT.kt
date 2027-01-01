@@ -1,6 +1,7 @@
 package com.mewebstudio.springboot.jpa.slug.kotlin
 
 import jakarta.persistence.Column
+import jakarta.persistence.Embeddable
 import jakarta.persistence.EmbeddedId
 import jakarta.persistence.Entity
 import jakarta.persistence.EntityListeners
@@ -12,6 +13,9 @@ import jakarta.persistence.ManyToOne
 import jakarta.persistence.MappedSuperclass
 import jakarta.persistence.Table
 import jakarta.persistence.Version
+import java.io.Serializable
+import java.net.InetAddress
+import java.util.Objects
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.hibernate.Session
@@ -73,6 +77,78 @@ class ShelvedArticle(
     var room: String = "",
     @Id
     var number: Int = 0,
+    @ManyToOne(fetch = FetchType.LAZY)
+    var category: Category? = null,
+    var title: String = ""
+) : LinkedArticle()
+
+/**
+ * Built from a related entity that Hibernate loads together with it. One part of the composite identifier is called
+ * "id".
+ *
+ * @property tenant   The first part of the identifier.
+ * @property id       The second part of the identifier.
+ * @property category The related entity that the slug is built from.
+ * @property title    The second part of the slug.
+ */
+@Entity
+@Table(name = "tenant_articles")
+@IdClass(TenantKey::class)
+@EntityListeners(SlugListener::class)
+@SlugSource("category.name", "title")
+class TenantArticle(
+    @Id
+    var tenant: String = "",
+    @Id
+    var id: Long = 0,
+    @ManyToOne
+    var category: Category? = null,
+    var title: String = ""
+) : LinkedArticle()
+
+/**
+ * A composite identifier that cannot be told from another one by its text, and that is not comparable.
+ *
+ * @property number    The first part.
+ * @property signature The second part.
+ * @property terminal  The third part. Hibernate has no order for addresses.
+ */
+@Embeddable
+class SignatureKey(
+    var number: Int = 0,
+    var signature: ByteArray = byteArrayOf(),
+    var terminal: InetAddress = InetAddress.getLoopbackAddress()
+) : Serializable {
+    /**
+     * Compares the parts.
+     *
+     * @param other Any object.
+     * @return True if all of them are the same.
+     */
+    override fun equals(other: Any?): Boolean = other is SignatureKey && number == other.number &&
+        signature.contentEquals(other.signature) && terminal == other.terminal
+
+    /** @return A number that is the same for equal keys. */
+    override fun hashCode(): Int = Objects.hash(number, signature.contentHashCode(), terminal)
+
+    /** @return The same text for all keys. */
+    override fun toString(): String = "SignatureKey"
+}
+
+/**
+ * Built from a related entity, with a [SignatureKey].
+ *
+ * @property key      The identifier, assigned by the application.
+ * @property category The related entity that the slug is built from.
+ * @property title    The second part of the slug.
+ */
+@Entity
+@Table(name = "signed_articles")
+@EntityListeners(SlugListener::class)
+@SlugSource("category.name", "title")
+class SignedArticle(
+    @EmbeddedId
+    var key: SignatureKey = SignatureKey(),
     @ManyToOne(fetch = FetchType.LAZY)
     var category: Category? = null,
     var title: String = ""
@@ -364,6 +440,48 @@ class SlugCascadeIT(
     }
 
     @Test
+    fun `keeps a slug that another transaction assigned after it was read, even if it looks generated`() {
+        val category = persist(Category("Tech"))
+        val article = persist(Article(category, "News"))
+
+        whileReading({ elsewhere { update(Article::class.java, article.id) { it.slug = "tech-news-2" } } }) {
+            rename(category, "Science")
+        }
+
+        assertThat(storedSlug(article)).isEqualTo("tech-news-2")
+    }
+
+    @Test
+    fun `follows a slug that another transaction generated from a new title after it was read`() {
+        val category = persist(Category("Tech"))
+        val article = persist(Article(category, "News"))
+
+        whileReading({ elsewhere { update(Article::class.java, article.id) { it.title = "News 2" } } }) {
+            rename(category, "Science")
+        }
+
+        assertThat(storedSlug(article)).isEqualTo("science-news-2")
+    }
+
+    @Test
+    fun `follows a missing slug that another transaction generated after it was read`() {
+        val category = persist(Category("Tech"))
+        val article = persist(Article(category, "News"))
+
+        allowingMissingSlugs {
+            jdbc.update(ASSIGN_SLUG, null, article.id)
+
+            inTransaction {
+                entityManager.find(Article::class.java, article.id)
+                elsewhere { update(Article::class.java, article.id) { it.note = "changed" } }
+                entityManager.find(Category::class.java, category.id).name = "Science"
+            }
+
+            assertThat(storedSlug(article)).isEqualTo("science-news")
+        }
+    }
+
+    @Test
     fun `refreshes an entity that another transaction changed elsewhere after it was read`() {
         val category = persist(Category("Tech"))
         val article = persist(VersionedArticle(category, "News"))
@@ -537,6 +655,21 @@ class SlugCascadeIT(
         assertThat(comparisons.map(::storedSlug)).containsExactly("science-travel", "travel-science")
     }
 
+    /** The slugs get their suffixes in the order in which the rows are locked. Hibernate sorts the parts by name. */
+    @Test
+    fun `locks rows in the order of the parts of a composite identifier, whatever its text is`() {
+        val keys = List(12) {
+            SignatureKey(it / 6, byteArrayOf((it / 3 % 2).toByte()), InetAddress.getByName("10.0.0.${it % 3}"))
+        }
+        val category = persist(Category("Tech"))
+        keys.reversed().forEach { persist(SignedArticle(it, category, "News")) }
+
+        rename(category, "Science")
+
+        val slugs = inTransaction { keys.map { entityManager.find(SignedArticle::class.java, it).permalink } }
+        assertThat(slugs).isEqualTo(listOf("science-news") + (2..12).map { "science-news-$it" })
+    }
+
     @Test
     fun `a deadlock with locks of the application is reported as retryable`() {
         val categories = List(2) { persist(Category("Tech $it")) }
@@ -624,6 +757,7 @@ class SlugCascadeIT(
             listOf(
                 LoanedArticle(ShelfMark("A", index), category, title),
                 ShelvedArticle("A", index, category, title),
+                TenantArticle("tenant-$index", 1, category, title),
                 KeyedArticle("key-$index", category, title)
             )
         }.map(::persist)
@@ -631,7 +765,7 @@ class SlugCascadeIT(
         rename(category, "Science")
 
         val slugs = dependents.map { stored(it) }.groupBy({ it.javaClass }, { it.permalink })
-        assertThat(slugs).hasSize(3).allSatisfy { _, permalinks ->
+        assertThat(slugs).hasSize(4).allSatisfy { _, permalinks ->
             assertThat(permalinks).containsExactly("science-news", "science-sport")
         }
     }

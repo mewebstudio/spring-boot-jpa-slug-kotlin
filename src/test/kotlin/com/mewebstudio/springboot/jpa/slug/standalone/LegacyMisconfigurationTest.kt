@@ -9,12 +9,14 @@ import com.mewebstudio.springboot.jpa.slug.kotlin.Slug
 import com.mewebstudio.springboot.jpa.slug.kotlin.SlugField
 import com.mewebstudio.springboot.jpa.slug.kotlin.SlugListener
 import com.mewebstudio.springboot.jpa.slug.kotlin.SlugSource
+import jakarta.persistence.Column
 import jakarta.persistence.Entity
 import jakarta.persistence.EntityListeners
 import jakarta.persistence.Id
 import jakarta.persistence.MappedSuperclass
 import jakarta.persistence.Transient
 import org.assertj.core.api.Assertions.assertThat
+import org.hibernate.annotations.Formula
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
@@ -170,6 +172,45 @@ abstract class LegacyOutline(
     var title: String = ""
 )
 
+/**
+ * Implements the former interface, and computes a value in the database.
+ *
+ * @property id    Assigned by the application.
+ * @property title The source of the slug.
+ * @property slug  The slug.
+ */
+@Entity
+@EntityListeners(SlugListener::class)
+class LegacyWithFormula(
+    @Id
+    override var id: String = "",
+    @SlugField
+    var title: String = "",
+    override var slug: String? = null
+) : ISlugSupport<String> {
+    /** Computed in every query. There is no column for it. */
+    @Formula("upper(title)")
+    var heading: String? = null
+}
+
+/**
+ * Implements the former interface with a slug that Hibernate reads, but never writes.
+ *
+ * @property id    Assigned by the application.
+ * @property title The source of the slug.
+ * @property slug  The slug.
+ */
+@Entity
+@EntityListeners(SlugListener::class)
+class LegacyWithReadOnlySlug(
+    @Id
+    override var id: String = "",
+    @SlugField
+    var title: String = "",
+    @Column(insertable = false, updatable = false)
+    override var slug: String? = null
+) : ISlugSupport<String>
+
 /** Proves that wrong mixtures of the former and the new contract stop the application from starting. */
 @ExtendWith(OutputCaptureExtension::class)
 class LegacyMisconfigurationTest {
@@ -225,6 +266,24 @@ class LegacyMisconfigurationTest {
                 "slug is generated for it, and a slug that the application sets is kept. 1.0.0 will reject it: add " +
                 "@EntityListeners(SlugListener::class) to the class, or remove the interface if the application " +
                 "sets all slugs"
+        )
+    }
+
+    @Test
+    fun `starts with a former entity that has a computed property`(output: CapturedOutput) {
+        withSessionFactory(LegacyWithFormula::class.java) { }
+
+        assertThat(output.setupWarningsFor(LegacyWithFormula::class.java)).isEmpty()
+    }
+
+    @Test
+    fun `starts with a former entity whose slug is never written`(output: CapturedOutput) {
+        withSessionFactory(LegacyWithReadOnlySlug::class.java) { }
+
+        assertThat(output.setupWarningsFor(LegacyWithReadOnlySlug::class.java)).containsExactly(
+            "The slug of {} would never be stored: its property 'slug' is mapped with insertable = false and " +
+                "updatable = false. As in 0.1.8, slugs are generated for it, but exist only in memory. 1.0.0 will " +
+                "reject it: remove one of the two"
         )
     }
 

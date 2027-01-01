@@ -120,7 +120,7 @@ private fun isFormerOnly(type: Class<*>): Boolean = type == ISlugSupport::class.
  * @return The property, or null if there is no text property of that name with a column of its own.
  */
 internal fun PersistentClass.findUnmanagedSlugProperty(): Property? = propertyClosure.firstOrNull {
-    it.name == FORMER_SLUG_PROPERTY && it.columns.size == 1 && it.type.returnedClass == String::class.java
+    it.name == FORMER_SLUG_PROPERTY && it.singleColumn != null && it.type.returnedClass == String::class.java
 }
 
 /**
@@ -133,6 +133,23 @@ internal fun PersistentClass.findUnmanagedSlugProperty(): Property? = propertyCl
  */
 internal fun legacySlugOf(entity: ISluggable, property: String?): KMutableProperty0<String?>? =
     if (entity is ISlugSupport<*> && (property == null || property == FORMER_SLUG_PROPERTY)) entity::slug else null
+
+/**
+ * A provider that a former one can tell among which rows a slug has to be unique. In version 0.1.8 the default provider
+ * learned that from the constraint fields. A provider that replaced it could therefore pass on others than it had
+ * received, for example none at all for slugs that are unique everywhere.
+ */
+internal interface FormerDefaultProvider : ISluggableProvider {
+    /**
+     * Generates a slug that is unique among certain rows, and within every unique constraint in any case.
+     *
+     * @param entity The entity.
+     * @param slug   The base slug.
+     * @param fields The values that these rows have, by column name. Null values and unknown names do not count.
+     * @return The slug.
+     */
+    fun generateSlugWithin(entity: ISluggable, slug: String, fields: Map<String, Any?>): String
+}
 
 /**
  * Makes a former provider usable wherever a provider is needed now.
@@ -184,14 +201,20 @@ private class FormerProviderView(val provider: ISluggableProvider) : ISlugProvid
      *
      * @param entity                    The entity, or the [SlugEntityView] of one.
      * @param slug                      The base slug.
-     * @param compositeConstraintFields The values of the constraint columns.
+     * @param compositeConstraintFields The values of the constraint columns, or the ones that the former provider wants
+     * to have considered instead.
      * @return The slug of the provider.
      */
     override fun generateSlug(
         entity: ISlugSupport<*>,
         slug: String,
         compositeConstraintFields: Map<String, Any?>
-    ): String = provider.generateSlug(
-        if (entity is SlugEntityView) entity.sluggable else entity, slug, compositeConstraintFields
-    )
+    ): String {
+        val sluggable = if (entity is SlugEntityView) entity.sluggable else entity
+        return if (provider is FormerDefaultProvider) {
+            provider.generateSlugWithin(sluggable, slug, compositeConstraintFields)
+        } else {
+            provider.generateSlug(sluggable, slug, compositeConstraintFields)
+        }
+    }
 }

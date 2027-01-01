@@ -13,10 +13,12 @@ import jakarta.persistence.Inheritance
 import jakarta.persistence.InheritanceType
 import jakarta.persistence.ManyToOne
 import jakarta.persistence.MappedSuperclass
+import jakarta.persistence.PrePersist
 import jakarta.persistence.Table
 import jakarta.persistence.Transient
 import jakarta.persistence.UniqueConstraint
 import jakarta.persistence.Version
+import java.math.BigDecimal
 import org.hibernate.annotations.Generated
 import org.junit.jupiter.api.BeforeEach
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration
@@ -220,6 +222,35 @@ class AssignedPost(
     @Column(unique = true, nullable = false)
     override var slug: String? = null
 ) : Slugged
+
+/**
+ * Like [AssignedPost], but it does something else when it is saved, such as writing a protocol.
+ *
+ * @property id    Assigned by the application.
+ * @property title The source of the slug.
+ */
+@Entity
+@Table(name = "notifying_posts")
+@EntityListeners(SlugListener::class)
+class NotifyingPost(
+    @Id
+    var id: String = "",
+    @SlugSource
+    var title: String = ""
+) : Slugged {
+    /** The slug. */
+    @Slug
+    @Column(unique = true, nullable = false)
+    override var slug: String? = null
+
+    /** What to do when the slug has been generated, but Hibernate has not accepted the entity yet. */
+    @Transient
+    var beforeInsert: () -> Unit = {}
+
+    /** Calls [beforeInsert]. */
+    @PrePersist
+    fun notifyOthers() = beforeInsert()
+}
 
 /** An enum as part of a slug. */
 enum class EditionFormat { EBOOK }
@@ -683,6 +714,60 @@ class Invoice(id: String = "", title: String = "") : Document(id, title)
 @Entity
 @Table(name = "letters")
 class Letter(id: String = "", title: String = "") : Document(id, title)
+
+/**
+ * Table per class, and the parent can be saved as well.
+ *
+ * @property id    Assigned by the application.
+ * @property title The source of the slug.
+ * @property slug  The slug.
+ */
+@Entity
+@Table(name = "contracts")
+@Inheritance(strategy = InheritanceType.TABLE_PER_CLASS)
+@EntityListeners(SlugListener::class)
+class Contract(
+    @Id
+    var id: String = "",
+    @SlugSource
+    var title: String = "",
+    @Slug
+    @Column(unique = true, nullable = false)
+    override var slug: String? = null
+) : Slugged
+
+/**
+ * A [Contract] with a table and a constraint of its own.
+ *
+ * @param id    Assigned by the application.
+ * @param title The source of the slug.
+ */
+@Entity
+@Table(name = "leases")
+class Lease(id: String = "", title: String = "") : Contract(id, title)
+
+/**
+ * The slug is unique per amount only.
+ *
+ * @property id     Assigned by the application.
+ * @property amount Part of the unique constraint. The database does not care how many zeros are at its end.
+ * @property title  The source of the slug.
+ */
+@Entity
+@Table(name = "tariffs", uniqueConstraints = [UniqueConstraint(columnNames = ["amount", "slug"])])
+@EntityListeners(SlugListener::class)
+class Tariff(
+    @Id
+    var id: String = "",
+    var amount: BigDecimal? = null,
+    @SlugSource
+    var title: String = ""
+) : Slugged {
+    /** The slug. */
+    @Slug
+    @Column(nullable = false)
+    override var slug: String? = null
+}
 
 /**
  * Each entity has a table and a constraint of its own.

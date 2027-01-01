@@ -18,8 +18,10 @@ import org.hibernate.mapping.PersistentClass
 import org.hibernate.mapping.Property
 import org.hibernate.mapping.Table
 import org.hibernate.mapping.UnionSubclass
+import org.hibernate.metamodel.mapping.EntityIdentifierMapping
 import org.hibernate.persister.entity.EntityPersister
 import org.hibernate.service.spi.SessionFactoryServiceRegistry
+import org.hibernate.type.Type
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -30,6 +32,36 @@ import java.util.WeakHashMap
  * @property name  The name of the column in it.
  */
 internal data class SlugColumn(val table: String, val name: String)
+
+/**
+ * What an entity has in the other columns of one unique constraint of its slug. Two entities compete for a slug if they
+ * match. Without other columns, the slug has to be unique on its own, and all entities match.
+ *
+ * @property values The values by column name.
+ * @property types  Hibernate's types of these values by column name.
+ */
+internal class ConstraintGroup(val values: Map<String, Any?>, private val types: Map<String, Type>) {
+    /**
+     * Compares the values with those of another entity.
+     *
+     * @param other What the other entity has.
+     * @return True if it is about the same columns, and has equal values in all of them.
+     */
+    fun matches(other: ConstraintGroup): Boolean = values.keys == other.values.keys && contains(other.values)
+
+    /**
+     * Compares some values.
+     *
+     * @param others Values by column name.
+     * @return True if the entity has equal values in all of these columns. Hibernate decides what is equal: for the
+     * database, 1.0 and 1.00 are the same number, although they are different objects.
+     */
+    fun contains(others: Map<String, Any?>): Boolean = others.all { (column, other) ->
+        val type = types[column] ?: return false
+        val value = values[column]
+        value == other || value != null && type.returnedClass.isInstance(other) && type.isEqual(value, other)
+    }
+}
 
 /**
  * How the slug of one entity type is mapped, taken from Hibernate's own mapping model. That model has the access
@@ -54,10 +86,16 @@ internal class SlugMapping private constructor(
     val property: String = slugProperty.name
 
     /**
-     * The name of the identifier property. Hibernate understands the default for entities that have none, because their
-     * identifier consists of several properties.
+     * What queries call the identifier. If it consists of several properties, that is the name that Hibernate reserves
+     * for it. Hibernate also accepts "id", but one of the properties can have that name.
      */
-    val idProperty: String = entity.identifierProperty?.name ?: "id"
+    val idProperty: String = entity.identifierProperty?.name ?: EntityIdentifierMapping.ID_ROLE_NAME
+
+    /**
+     * Whether subclasses have a table of their own that contains everything, and thereby other slugs. Queries find them
+     * all the same unless they ask for the exact type.
+     */
+    val hasSubclassTables: Boolean = entity.directSubclasses.any { it is UnionSubclass }
 
     /** The column of the slug. */
     val column: SlugColumn
@@ -69,12 +107,13 @@ internal class SlugMapping private constructor(
     private val properties: Map<String, String>
 
     init {
-        val slugColumn = slugProperty.columns.single()
+        val slugColumn = checkNotNull(slugProperty.singleColumn)
         val table = entity.tableOf(slugProperty)
         column = SlugColumn(table.qualifiedTableName.toString(), slugColumn.name)
         properties = entity.propertyClosure
-            .filter { it.value is BasicValue && it.columns.size == 1 && entity.tableOf(it) == table }
-            .associate { it.columns.single().name to it.name }
+            .filter { it.value is BasicValue && entity.tableOf(it) == table }
+            .mapNotNull { property -> property.singleColumn?.let { it.name to property.name } }
+            .toMap()
 
         val others = entity.tablesWithConstraintsOf(table)
             .flatMap { it.uniqueKeys.values }
@@ -259,16 +298,27 @@ internal class SlugMappings private constructor(
      * any of them. Without a composite constraint the slug has to be unique in its column.
      *
      * @param entity An entity with a slug, not a proxy.
-     * @return One group per constraint. It maps the other columns of the constraint to the values of the entity; an
-     * empty group means that the slug has to be unique on its own. No group at all means that the slug is not mapped
-     * to a column, so there is nothing to compare it with.
+     * @return One group per constraint. No group at all means that the slug is not mapped to a column, so there is
+     * nothing to compare it with.
      */
-    fun groupsOf(entity: ISluggable): List<Map<String, Any?>> {
-        val mapping = find(entity.javaClass) ?: return emptyList()
+    fun groupsOf(entity: ISluggable): List<ConstraintGroup> =
+        find(entity.javaClass)?.constraints.orEmpty().map { groupOf(entity, it) }
+
+    /**
+     * Reads some columns of an entity.
+     *
+     * @param entity  An entity with a slug, not a proxy.
+     * @param columns The names of columns in the table of the slug.
+     * @return The current values. Columns that no plain property of the entity is mapped to are missing.
+     */
+    fun groupOf(entity: ISluggable, columns: Set<String>): ConstraintGroup {
+        val mapping = of(entity.javaClass)
         val persister = persisterOf(entity)
-        return mapping.constraints.map { columns ->
-            columns.associateWith { persister.getPropertyValue(entity, mapping.propertyOf(it)) }
-        }
+        val properties = columns.mapNotNull { column -> mapping.propertyOf(column)?.let { column to it } }.toMap()
+        return ConstraintGroup(
+            properties.mapValues { (_, property) -> persister.getPropertyValue(entity, property) },
+            properties.mapValues { (_, property) -> persister.propertyTypes[persister.propertyNames.indexOf(property)] }
+        )
     }
 
     /**
@@ -279,7 +329,7 @@ internal class SlugMappings private constructor(
      * @return The values by column name, without the ones that are null.
      */
     fun constraintFieldsOf(entity: ISluggable): Map<String, Any?> =
-        groupsOf(entity).flatMap { it.entries }.filter { it.value != null }.associate { it.key to it.value }
+        groupsOf(entity).flatMap { it.values.entries }.filter { it.value != null }.associate { it.key to it.value }
 
     /**
      * Returns the entity types to query for slugs, so that a condition on other columns can be applied. These are the

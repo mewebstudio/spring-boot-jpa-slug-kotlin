@@ -75,7 +75,16 @@ internal object SlugRequirements {
                 "${type.name} implements ISluggable, but has no property for the slug: mark one with @Slug"
             )
         }
+        if (slugProperty?.isReadOnly == true && !isFormer) {
+            throw SlugOperationException("${neverStored(type, slugProperty)}. Remove one of the two")
+        }
         val hasListener = checkListener(entity, isFormer, callbacksEnabled)
+        if (slugProperty?.isReadOnly == true && hasListener) {
+            logger.warn(
+                "${neverStored(type, slugProperty)}. As in 0.1.8, slugs are generated for it, but exist only in " +
+                    "memory. 1.0.0 will reject it: remove one of the two"
+            )
+        }
         if (slugProperty == null && hasListener && !sources.isEmpty) {
             logger.warn(
                 "${type.name} implements the deprecated ISlugSupport, but its slug is not a persistent property with " +
@@ -85,6 +94,21 @@ internal object SlugRequirements {
         }
         return hasListener
     }
+
+    /** Whether Hibernate writes the property neither on insert nor on update. */
+    private val Property.isReadOnly: Boolean
+        get() = !isInsertable && !value.hasAnyUpdatableColumns()
+
+    /**
+     * Describes a slug that Hibernate only reads.
+     *
+     * @param type         The entity class.
+     * @param slugProperty Its property for the slug.
+     * @return The first sentence of the message, without the full stop.
+     */
+    private fun neverStored(type: Class<*>, slugProperty: Property): String =
+        "The slug of ${type.name} would never be stored: its property '${slugProperty.name}' is mapped with " +
+            "insertable = false and updatable = false"
 
     /**
      * Checks that something generates the slugs of an entity.

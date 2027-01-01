@@ -15,6 +15,7 @@ import jakarta.persistence.ManyToOne
 import jakarta.persistence.Table
 import jakarta.persistence.Transient
 import jakarta.persistence.UniqueConstraint
+import java.math.BigDecimal
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
@@ -164,14 +165,40 @@ class LegacySlugSupportIT(
     }
 
     /**
+     * Decides itself within which rows a slug has to be unique.
+     *
+     * @property next   The provider that it replaces.
+     * @property fields The values by column name that it passes on instead of the ones it receives.
+     */
+    private class ScopeProvider(
+        private val next: ISlugProvider,
+        private val fields: Map<String, Any?>
+    ) : ISlugProvider {
+        /**
+         * Generates a slug.
+         *
+         * @param entity                    The entity.
+         * @param slug                      The base slug.
+         * @param compositeConstraintFields Not used.
+         * @return The slug of the replaced provider.
+         */
+        override fun generateSlug(
+            entity: ISlugSupport<*>,
+            slug: String,
+            compositeConstraintFields: Map<String, Any?>
+        ): String = next.generateSlug(entity, slug, fields)
+    }
+
+    /**
      * Runs code with a former provider in place of the current one.
      *
-     * @param block The code.
+     * @param create Creates the provider. Receives the current one.
+     * @param block  The code.
      * @return The provider.
      */
-    private fun withFormerProvider(block: () -> Unit): PrefixProvider {
+    private fun <P : ISlugProvider> withFormerProvider(create: (ISlugProvider) -> P, block: () -> Unit): P {
         val previous = SlugRegistry.getSlugProvider()
-        val provider = PrefixProvider(previous)
+        val provider = create(previous)
         SlugRegistry.setSlugProvider(provider)
         try {
             block()
@@ -200,6 +227,64 @@ class LegacySlugSupportIT(
             .containsExactly("goodbye-world", "goodbye-world", "goodbye-world-2", "my-slug")
     }
 
+    /**
+     * Saves journals with the same title while a [ScopeProvider] is in place.
+     *
+     * @param oneTransaction Whether all of them are saved in the same transaction, or each in its own.
+     * @param fields         What the provider passes on.
+     * @param locales        The locale of each journal.
+     * @return The stored slugs in the same order.
+     */
+    private fun slugsWithin(oneTransaction: Boolean, fields: Map<String, Any?>, vararg locales: String): List<String?> {
+        val journals = locales.mapIndexed { index, locale -> LegacyJournal("j-$index", locale, "Hello World") }
+        withFormerProvider({ ScopeProvider(it, fields) }) {
+            if (oneTransaction) inTransaction { journals.forEach(entityManager::persist) }
+            else journals.forEach(::persist)
+        }
+        return journals.map { stored(it).slug }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a former provider can ask for slugs that are unique everywhere`(oneTransaction: Boolean) {
+        assertThat(slugsWithin(oneTransaction, emptyMap(), "en", "tr"))
+            .containsExactly("hello-world", "hello-world-2")
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a former provider can ask for slugs that are unique among other rows`(oneTransaction: Boolean) {
+        assertThat(slugsWithin(oneTransaction, mapOf("locale" to "en", "unknown" to 1), "tr", "en", "de"))
+            .containsExactly("hello-world", "hello-world", "hello-world-2")
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a field without a value from a former provider does not count`(oneTransaction: Boolean) {
+        assertThat(slugsWithin(oneTransaction, mapOf("locale" to null), "en", "tr"))
+            .containsExactly("hello-world", "hello-world-2")
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a former provider cannot ask for slugs that a constraint forbids`(oneTransaction: Boolean) {
+        assertThat(slugsWithin(oneTransaction, mapOf("locale" to "en"), "tr", "tr"))
+            .containsExactly("hello-world", "hello-world-2")
+    }
+
+    @Test
+    fun `a former provider can pass on a value of another numeric type`() {
+        val tariffs = listOf("1.0", "2.0").mapIndexed { index, amount ->
+            Tariff("t-$index", BigDecimal(amount), "Hello World")
+        }
+
+        withFormerProvider({ ScopeProvider(it, mapOf("amount" to 1)) }) {
+            inTransaction { tariffs.forEach(entityManager::persist) }
+        }
+
+        assertThat(tariffs.map(::storedSlug)).containsExactly("hello-world", "hello-world")
+    }
+
     @Test
     fun `cascades to dependents`() {
         val journal = persist(LegacyJournal("j-1", "en", "Tech"))
@@ -226,7 +311,7 @@ class LegacySlugSupportIT(
     fun `a former provider receives an entity with the former interface itself`() {
         val journal = LegacyJournal("j-1", "en", "Hello World")
 
-        val provider = withFormerProvider { persist(journal) }
+        val provider = withFormerProvider(::PrefixProvider) { persist(journal) }
 
         assertThat(provider.entities).containsExactly(journal)
         assertThat(stored(journal).slug).isEqualTo("custom-hello-world")
@@ -236,7 +321,7 @@ class LegacySlugSupportIT(
     fun `a former provider receives a view of any other entity`() {
         val bulletin = Bulletin("b-1", "en", "Hello World")
 
-        val provider = withFormerProvider { persist(bulletin) }
+        val provider = withFormerProvider(::PrefixProvider) { persist(bulletin) }
 
         val view = provider.entities.single() as SlugEntityView
         assertThat(view.entity).isSameAs(bulletin)
@@ -247,7 +332,7 @@ class LegacySlugSupportIT(
 
     @Test
     fun `the view has no identifier as long as a primitive one is still zero`() {
-        val provider = withFormerProvider { persist(Memo("Hello World")) }
+        val provider = withFormerProvider(::PrefixProvider) { persist(Memo("Hello World")) }
 
         assertThat(provider.ids).containsExactly(null as Any?)
     }
@@ -268,7 +353,7 @@ class LegacySlugSupportIT(
             }
         })
         try {
-            withFormerProvider { persist(bulletin) }
+            withFormerProvider(::PrefixProvider) { persist(bulletin) }
         } finally {
             SlugRegistry.setSluggableProvider(previous)
         }

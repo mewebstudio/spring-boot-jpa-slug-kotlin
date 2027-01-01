@@ -3,6 +3,7 @@
  */
 package com.mewebstudio.springboot.jpa.slug.kotlin
 
+import org.hibernate.mapping.Column
 import org.hibernate.mapping.Component
 import org.hibernate.mapping.PersistentClass
 import org.hibernate.mapping.Property
@@ -24,12 +25,12 @@ internal fun PersistentClass.findSlugProperty(): Property? {
     val legacyName = legacySlugPropertyOf(type)
     if (names.isEmpty()) {
         if (legacyName == null) return null
-        return propertyClosure.firstOrNull { it.name == legacyName && it.columns.size == 1 }
+        return propertyClosure.firstOrNull { it.name == legacyName && it.singleColumn != null }
     }
 
     val name = names.singleOrNull()
         ?: throw SlugOperationException("${type.name} has more than one property marked with @Slug: ${names.sorted()}")
-    val property = propertyClosure.firstOrNull { it.name == name && it.columns.size == 1 }
+    val property = propertyClosure.firstOrNull { it.name == name && it.singleColumn != null }
         ?: throw SlugOperationException(
             "@Slug on '$name' of ${type.name} is not possible: " +
                 "it is not a persistent property with a column of its own, or it is the identifier"
@@ -48,6 +49,13 @@ internal fun PersistentClass.findSlugProperty(): Property? {
     }
     return property
 }
+
+/**
+ * The column of a property, or null if there is none, or more than one. Something that the database computes with a
+ * formula is not a column. This is the only safe way to ask: `Property.columns` fails if there is a formula.
+ */
+internal val Property.singleColumn: Column?
+    get() = selectables.singleOrNull() as? Column
 
 /**
  * Finds the properties that are marked with [Slug]. Superclasses count whether they are mapped or not, and so do fields

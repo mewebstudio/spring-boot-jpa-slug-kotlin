@@ -87,7 +87,7 @@ class SlugAutoConfiguration(
     }
 
     /** Appends a numeric suffix to the base slug until no other entity has it. */
-    private inner class UniqueSlugProvider : ISluggableProvider {
+    private inner class UniqueSlugProvider : FormerDefaultProvider {
         /**
          * Returns the first candidate that is neither stored nor reserved by an entity of the same transaction.
          *
@@ -104,14 +104,43 @@ class SlugAutoConfiguration(
             entity: ISluggable,
             slug: String,
             compositeConstraintFields: Map<String, Any?>
-        ): String {
+        ): String = firstFree(entity, slug, conditions = null)
+
+        /**
+         * Returns the first candidate that is also free among the rows with certain values.
+         *
+         * @param entity The entity.
+         * @param slug   The base slug.
+         * @param fields The values. The rows are not checked a second time if a unique constraint covers them already.
+         * @return The slug.
+         * @throws SlugOperationException in the same cases as [generateSlug].
+         */
+        override fun generateSlugWithin(entity: ISluggable, slug: String, fields: Map<String, Any?>): String {
+            val mapping = mappings.find(entity.javaClass) ?: return firstFree(entity, slug, conditions = null)
+            val conditions = conditionsOf(mapping, fields.filterValues { it != null })
+            val isCovered = mappings.groupsOf(entity).any { conditions.entries.containsAll(it.values.entries) }
+            return firstFree(entity, slug, conditions.takeUnless { isCovered })
+        }
+
+        /**
+         * Adds numeric suffixes to the base slug until it is free.
+         *
+         * @param entity     The entity.
+         * @param slug       The base slug.
+         * @param conditions Values by column name. The slug has to be free among the rows with these values, too. Null
+         * stands for no such rule.
+         * @return The slug.
+         * @throws SlugOperationException if there is none, or if the database cannot be asked.
+         */
+        private fun firstFree(entity: ISluggable, slug: String, conditions: Map<String, Any?>?): String {
             try {
                 if (slug.isBlank()) throw SlugOperationException("Base slug cannot be blank")
 
                 val groups = mappings.groupsOf(entity)
                 if (groups.isEmpty()) return slug
                 return (sequenceOf(slug) + (2..MAX_SLUG_ATTEMPTS + 1).asSequence().map { "$slug-$it" })
-                    .firstOrNull { isFree(entity, it, groups) }
+                    .filter { isFree(entity, it, groups) }
+                    .firstOrNull { conditions == null || isFreeWithin(entity, it, conditions) }
                     ?: throw SlugOperationException(
                         "Unable to generate unique slug for: $slug, after $MAX_SLUG_ATTEMPTS attempts"
                     )
@@ -131,14 +160,26 @@ class SlugAutoConfiguration(
          * @param groups The unique constraints to satisfy, see [SlugMappings.groupsOf].
          * @return True if no other entity has the slug within any of the constraints.
          */
-        private fun isFree(entity: ISluggable, slug: String, groups: List<Map<String, Any?>>): Boolean {
+        private fun isFree(entity: ISluggable, slug: String, groups: List<ConstraintGroup>): Boolean {
             if (SlugTransaction.current()?.isReserved(entity, slug, groups, mappings) == true) return false
             val mapping = mappings.of(entity.javaClass)
             val id = mappings.idOf(entity)
-            return groups.none { group ->
-                mappings.typesWith(mapping, group.keys).any { isStored(it, slug, id, group) }
+            return groups.map { it.values }.none { group ->
+                mappings.typesWith(mapping, group.keys).any { isStored(it, slug, id, group, it.hasSubclassTables) }
             }
         }
+
+        /**
+         * Checks one candidate among the rows with certain values, like the default provider of version 0.1.8.
+         *
+         * @param entity     The entity that is going to have the slug. It never competes with itself.
+         * @param slug       The candidate.
+         * @param conditions The values by column name.
+         * @return True if no other entity with these values has the slug.
+         */
+        private fun isFreeWithin(entity: ISluggable, slug: String, conditions: Map<String, Any?>): Boolean =
+            SlugTransaction.current()?.isReservedWithin(entity, slug, conditions, mappings) != true &&
+                !isStoredAnywhere(mappings.of(entity.javaClass), slug, mappings.idOf(entity), conditions)
     }
 
     /**
@@ -164,11 +205,35 @@ class SlugAutoConfiguration(
         if (slug.isNullOrBlank()) return false
 
         val mapping = mappings.of(entityClass.java)
-        val conditions = compositeConstraintFields.entries
-            .mapNotNull { (name, value) -> mapping.columnOf(name)?.let { it to value } }
-            .toMap()
-        return mappings.typesWith(mapping, conditions.keys).any { isStored(it, slug, entityId, conditions) }
+        return isStoredAnywhere(mapping, slug, entityId, conditionsOf(mapping, compositeConstraintFields))
     }
+
+    /**
+     * Finds the columns for some names.
+     *
+     * @param mapping The mapping of the entity type.
+     * @param fields  Values by the name of a column or property.
+     * @return The values by column name, without the ones whose name is not mapped.
+     */
+    private fun conditionsOf(mapping: SlugMapping, fields: Map<String, Any?>): Map<String, Any?> =
+        fields.entries.mapNotNull { (name, value) -> mapping.columnOf(name)?.let { it to value } }.toMap()
+
+    /**
+     * Queries for another entity with a slug, in the table of an entity type as well as in those of its subclasses.
+     *
+     * @param mapping    The slug mapping of the entity type.
+     * @param slug       The slug to look for.
+     * @param entityId   The identifier of the entity to leave out, or null if it does not have one yet.
+     * @param conditions The values that have to match, by column name.
+     * @return True if there is such an entity.
+     */
+    private fun isStoredAnywhere(
+        mapping: SlugMapping,
+        slug: String,
+        entityId: Any?,
+        conditions: Map<String, Any?>
+    ): Boolean = mappings.typesWith(mapping, conditions.keys)
+        .any { isStored(it, slug, entityId, conditions, isExactType = false) }
 
     /**
      * Queries for another entity of one type that has a given slug. The case of letters makes no difference.
@@ -176,17 +241,19 @@ class SlugAutoConfiguration(
      * The query does not flush: it runs while Hibernate prepares an entity for its insert or update, and a flush at
      * that point would try to write the incomplete entity.
      *
-     * @param mapping    The slug mapping of the type to query. Subclasses are included.
-     * @param slug       The slug to look for.
-     * @param entityId   The identifier of the entity to leave out, or null if it does not have one yet.
-     * @param conditions The values that have to match, by column name. A null value matches rows without a value.
+     * @param mapping     The slug mapping of the type to query.
+     * @param slug        The slug to look for.
+     * @param entityId    The identifier of the entity to leave out, or null if it does not have one yet.
+     * @param conditions  The values that have to match, by column name. A null value matches rows without a value.
+     * @param isExactType Whether to leave out subclasses.
      * @return True if there is such an entity.
      */
     private fun isStored(
         mapping: SlugMapping,
         slug: String,
         entityId: Any?,
-        conditions: Map<String, Any?>
+        conditions: Map<String, Any?>,
+        isExactType: Boolean
     ): Boolean {
         val cb: CriteriaBuilder = entityManager.criteriaBuilder
         val query: CriteriaQuery<Long> = cb.createQuery(Long::class.java)
@@ -201,6 +268,11 @@ class SlugAutoConfiguration(
         // Add entity ID exclusion predicate (for updates)
         if (entityId != null) {
             predicates.add(cb.notEqual(root.get<Any>(mapping.idProperty), entityId))
+        }
+
+        // Add entity type predicate
+        if (isExactType) {
+            predicates.add(cb.equal(root.type(), cb.literal(mapping.type)))
         }
 
         // Add composite constraint field predicates
@@ -223,7 +295,7 @@ class SlugAutoConfiguration(
      * with dot-notation paths and builds a reverse cascade dependency map in [SlugRegistry].
      *
      * Example: `@SlugSource("category.title", "title")` on `Article` registers:
-     * `Category → CascadeDependency("category", "Article", "title")`
+     * `Category → CascadeDependency("category", "Article")`, with `title` as the property that matters.
      */
     private fun buildCascadeMap() {
         SlugRegistry.clearCascadeDependents()
@@ -242,10 +314,12 @@ class SlugAutoConfiguration(
                 val dep = SlugRegistry.CascadeDependency(
                     fieldName = firstSegment,
                     // Not the name of the class: they differ for nested classes and for @Entity(name = "...")
-                    entityName = entityType.name,
-                    sourceProperty = fieldPath.split(".")[1]
+                    entityName = entityType.name
                 )
-                SlugRegistry.registerCascadeDependent(intermediateType.javaType, dep)
+                SlugRegistry.registerCascadeSource(
+                    intermediateType.javaType,
+                    SlugRegistry.CascadeSource(dep, sourceProperty = fieldPath.split(".")[1])
+                )
             }
         }
     }
@@ -271,6 +345,9 @@ class SlugAutoConfiguration(
             registry.appendListeners(EventType.FLUSH, listener)
             registry.appendListeners(EventType.AUTO_FLUSH, listener)
         }
+        registry.appendListeners(EventType.PERSIST, SlugSessionListener)
+        registry.appendListeners(EventType.MERGE, SlugSessionListener)
+        registry.appendListeners(EventType.AUTO_FLUSH, SlugSessionListener)
         // After the cascade listener, which still needs the reservation to tell where a slug comes from
         val writeListener = SlugWriteListener(mappings)
         registry.appendListeners(EventType.POST_INSERT, writeListener)

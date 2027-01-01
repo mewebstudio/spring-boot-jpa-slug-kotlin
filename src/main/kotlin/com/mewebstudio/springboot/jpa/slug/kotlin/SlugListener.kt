@@ -79,8 +79,11 @@ class SlugListener(entityManagerFactory: ObjectProvider<EntityManagerFactory>) {
             val transaction = SlugTransaction.current()
             // Hibernate also calls this method for flushes that it does not carry out in the end.
             val isUnwritten = column != null && transaction?.isGenerated(entity, column, slug) == true
+            // The application can discard an insert, and save the entity again later.
+            val isMissing = slug.isNullOrBlank() ||
+                column != null && transaction?.isDiscarded(entity, column, slug) == true
             val isGenerated = !sourceValue.isNullOrBlank() &&
-                (slug.isNullOrBlank() || isSlugOutdated(entity, slug, sourceValue, isUnwritten, mappings))
+                (isMissing || isSlugOutdated(entity, slug, sourceValue, isUnwritten, mappings))
             if (isGenerated) {
                 mappings.setSlug(entity, generateSlug(entity, sourceValue, mappings))
             }
@@ -249,11 +252,21 @@ class SlugListener(entityManagerFactory: ObjectProvider<EntityManagerFactory>) {
          * @param view   Returns the previous state of related entities, see [findSlugFieldValue].
          * @return True if it is. False if the previous source cannot be read: a slug of unknown origin is kept.
          */
-        internal fun isGeneratedFromPrevious(slug: String, stored: Any, view: (Any) -> Any): Boolean = try {
-            isGeneratedFrom(slug, findSlugFieldValue(stored, view))
+        internal fun isGeneratedFromPrevious(slug: String, stored: Any, view: (Any) -> Any): Boolean =
+            isGeneratedFrom(slug, findPreviousSource(stored, view))
+
+        /**
+         * Reads the slug source of the previous state of an entity.
+         *
+         * @param stored The previous state of the entity.
+         * @param view   Returns the previous state of related entities, see [findSlugFieldValue].
+         * @return The source, or null if it is empty or cannot be read. The latter is logged.
+         */
+        internal fun findPreviousSource(stored: Any, view: (Any) -> Any): String? = try {
+            findSlugFieldValue(stored, view)
         } catch (e: SlugOperationException) {
-            logger.warn("Keeping the slug '$slug' of ${stored.javaClass.name}: its previous source is unknown", e)
-            false
+            logger.warn("The slug of a ${stored.javaClass.name} is kept, because its previous source is unknown", e)
+            null
         }
 
         /**

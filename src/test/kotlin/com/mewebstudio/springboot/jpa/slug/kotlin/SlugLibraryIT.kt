@@ -1,6 +1,8 @@
 package com.mewebstudio.springboot.jpa.slug.kotlin
 
 import jakarta.persistence.EntityManagerFactory
+import java.math.BigDecimal
+import java.sql.Connection
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.hibernate.Session
@@ -28,6 +30,19 @@ class SlugLibraryIT(
     jdbc: JdbcTemplate,
     private val slugConfiguration: SlugAutoConfiguration
 ) : SlugIntegrationTest(entityManagerFactory, jdbc) {
+    /**
+     * Sets a savepoint, runs some code, and rolls the database back to the savepoint. The persistence context does not
+     * notice that.
+     *
+     * @param block The code.
+     */
+    private fun undoing(block: () -> Unit) {
+        val session = entityManager.unwrap(Session::class.java)
+        val savepoint = session.doReturningWork { connection: Connection -> connection.setSavepoint() }
+        block()
+        session.doWork { connection: Connection -> connection.rollback(savepoint) }
+    }
+
     @Test
     fun `generates the slug on insert with a database-generated id`() {
         val post = persist(Post("Hello World"))
@@ -172,6 +187,21 @@ class SlugLibraryIT(
         }
 
         assertThat(storedSlug(post)).isEqualTo("second")
+    }
+
+    @Test
+    fun `keeps a slug that differs only in case from the one generated before a query without a flush`() {
+        val post = persist(Post("Hello World"))
+
+        inTransaction {
+            val managed = entityManager.find(Post::class.java, post.id)
+            managed.title = "New Title"
+            entityManager.createQuery("select count(c) from Category c").singleResult
+            assertThat(managed.slug).isEqualTo("new-title")
+            managed.slug = "NEW-TITLE"
+        }
+
+        assertThat(storedSlug(post)).isEqualTo("NEW-TITLE")
     }
 
     @Test
@@ -384,6 +414,197 @@ class SlugLibraryIT(
     }
 
     @Test
+    fun `forgets the slug of an insert that was discarded`() {
+        val discarded = AssignedPost("a-1", "Hello World")
+        val second = AssignedPost("a-2", "Hello World")
+
+        inTransaction {
+            entityManager.persist(discarded)
+            entityManager.clear()
+            entityManager.persist(second)
+        }
+
+        assertThat(discarded.slug).isEqualTo("hello-world")
+        assertThat(storedSlug(second)).isEqualTo("hello-world")
+    }
+
+    @Test
+    fun `forgets the slug of a merged entity that was discarded`() {
+        val discarded = inTransaction {
+            entityManager.merge(AssignedPost("a-1", "Hello World")).also {
+                entityManager.clear()
+                entityManager.persist(AssignedPost("a-2", "Hello World"))
+            }
+        }
+
+        assertThat(discarded.slug).isEqualTo("hello-world")
+        assertThat(storedSlug(AssignedPost("a-2"))).isEqualTo("hello-world")
+    }
+
+    @Test
+    fun `forgets the slug of an update that was discarded`() {
+        val post = persist(AssignedPost("a-1", "Hello World"))
+
+        val discarded = inTransaction {
+            val managed = entityManager.find(AssignedPost::class.java, post.id)
+            managed.title = "Goodbye World"
+            // Hibernate calls the listener, and then writes nothing
+            entityManager.createQuery("select count(c) from Category c").singleResult
+            entityManager.clear()
+            entityManager.persist(AssignedPost("a-2", "Goodbye World"))
+            managed
+        }
+
+        assertThat(discarded.slug).isEqualTo("goodbye-world")
+        assertThat(listOf(post, AssignedPost("a-2")).map(::storedSlug)).containsExactly("hello-world", "goodbye-world")
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `forgets the slugs of a savepoint that was rolled back`(isWritten: Boolean) {
+        val discarded = AssignedPost("a-1", "Hello World")
+        val second = AssignedPost("a-2", "Hello World")
+
+        inTransaction {
+            undoing {
+                entityManager.persist(discarded)
+                if (isWritten) entityManager.flush()
+            }
+            entityManager.clear()
+            entityManager.persist(second)
+        }
+
+        assertThat(discarded.slug).isEqualTo("hello-world")
+        assertThat(storedSlug(second)).isEqualTo("hello-world")
+    }
+
+    /** Without a call of `clear()`, Hibernate still inserts the entity at the end of the transaction. */
+    @Test
+    fun `reserves the slug of an insert that is still queued after the rollback to a savepoint`() {
+        val posts = List(2) { AssignedPost("a-$it", "Hello World") }
+
+        inTransaction {
+            undoing { entityManager.persist(posts[0]) }
+            entityManager.persist(posts[1])
+        }
+
+        assertThat(posts.map(::storedSlug)).containsExactly("hello-world", "hello-world-2")
+    }
+
+    @Test
+    fun `gives an entity another slug if it is saved again after its own one was taken`() {
+        val discarded = AssignedPost("a-1", "Hello World")
+        val second = AssignedPost("a-2", "Hello World")
+
+        inTransaction {
+            entityManager.persist(discarded)
+            entityManager.clear()
+            entityManager.persist(second)
+            entityManager.persist(discarded)
+        }
+
+        assertThat(listOf(discarded, second).map(::storedSlug)).containsExactly("hello-world-2", "hello-world")
+    }
+
+    @Test
+    fun `takes the slug of a discarded entity as assigned if the entity is merged`() {
+        val discarded = AssignedPost("a-1", "Hello World")
+
+        assertThatThrownBy {
+            inTransaction {
+                entityManager.persist(discarded)
+                entityManager.clear()
+                entityManager.persist(AssignedPost("a-2", "Hello World"))
+                entityManager.merge(discarded)
+            }
+        }.isInstanceOf(DataIntegrityViolationException::class.java)
+    }
+
+    @Test
+    fun `keeps a generated slug reserved that was replaced before it was written`() {
+        val post = persist(AssignedPost("a-1", "Hello World"))
+
+        inTransaction {
+            val managed = entityManager.find(AssignedPost::class.java, post.id)
+            managed.title = "First"
+            entityManager.createQuery("select count(c) from Category c").singleResult
+            managed.title = "Second"
+            entityManager.flush()
+            entityManager.persist(AssignedPost("a-2", "First"))
+        }
+
+        assertThat(listOf(post, AssignedPost("a-2")).map(::storedSlug)).containsExactly("second", "first-2")
+    }
+
+    @Test
+    fun `keeps a slug of the application if the entity is saved again`() {
+        val post = AssignedPost("a-1", "Hello World", slug = "my-slug")
+
+        inTransaction {
+            entityManager.persist(post)
+            entityManager.clear()
+            entityManager.persist(post)
+        }
+
+        assertThat(storedSlug(post)).isEqualTo("my-slug")
+    }
+
+    @Test
+    fun `forgets the slug of an insert if its EntityManager is closed`() {
+        val lost = AssignedPost("a-1", "Hello World")
+        val post = AssignedPost("a-2", "Hello World")
+
+        inTransaction {
+            entityManagerFactory.createEntityManager().use { it.persist(lost) }
+            entityManager.persist(post)
+        }
+
+        assertThat(listOf(lost, post).map { it.slug }).containsExactly("hello-world", "hello-world")
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `reserves the slug of an entity that saves others in its callback`(isSameEntityManager: Boolean) {
+        val (first, second, third) = List(3) { NotifyingPost("n-$it", "Hello World") }
+
+        entityManagerFactory.createEntityManager().use { own ->
+            val other = if (isSameEntityManager) entityManager else own
+            first.beforeInsert = { listOf(NotifyingPost("n-3", "Notice"), second).forEach(other::persist) }
+            own.transaction.begin()
+            inTransaction {
+                listOf(first, third).forEach(entityManager::persist)
+                assertThat(listOf(second, third).map { it.slug }).containsExactly("hello-world-2", "hello-world-3")
+
+                third.slug = null
+                entityManager.clear()
+                entityManager.persist(third)
+            }
+            own.transaction.commit()
+        }
+
+        assertThat(listOf(first, third).map { it.slug }).containsExactly("hello-world", "hello-world")
+    }
+
+    @Test
+    fun `reserves the slug of an insert that another EntityManager has queued`() {
+        val first = AssignedPost("a-1", "Hello World")
+        val second = AssignedPost("a-2", "Hello World")
+
+        entityManagerFactory.createEntityManager().use { own ->
+            own.transaction.begin()
+            inTransaction {
+                own.persist(first)
+                entityManager.persist(second)
+                entityManager.clear()
+                entityManager.persist(second)
+            }
+            own.transaction.commit()
+        }
+
+        assertThat(listOf(first, second).map(::storedSlug)).containsExactly("hello-world", "hello-world-2")
+    }
+
+    @Test
     fun `reserves the slug of a queued insert even if the entity changes afterwards`() {
         val first = AssignedPost("a-1", "Hello World")
         val second = AssignedPost("a-2", "Hello World")
@@ -481,6 +702,39 @@ class SlugLibraryIT(
         assertThat(slugsOf(oneTransaction, Invoice("d-1", "Hello World"), Letter("d-2", "Hello World")))
             .containsExactly("hello-world", "hello-world")
         assertThat(storedSlug(persist(Letter("d-3", "Hello World")))).isEqualTo("hello-world-2")
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `keeps slugs of a parent entity and its subclass with a table per class apart`(oneTransaction: Boolean) {
+        val slugs = slugsOf(
+            oneTransaction,
+            Contract("c-1", "Parent First"),
+            Lease("c-2", "Parent First"),
+            Lease("c-3", "Child First"),
+            Contract("c-4", "Child First"),
+            Contract("c-5", "Child First")
+        )
+
+        assertThat(slugs).containsExactly("parent-first", "parent-first", "child-first", "child-first", "child-first-2")
+    }
+
+    @Test
+    fun `slugExists looks into the tables of all subclasses`() {
+        persist(Lease("c-1", "Hello World"))
+
+        assertThat(slugConfiguration.slugExists(Contract::class, "hello-world", null)).isTrue()
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `compares the values of a unique constraint like the database`(oneTransaction: Boolean) {
+        val tariffs = listOf("1.0", "1.00", "1.5").mapIndexed { index, amount ->
+            Tariff("t-$index", BigDecimal(amount), "Hello World")
+        }
+
+        assertThat(slugsOf(oneTransaction, *tariffs.toTypedArray()))
+            .containsExactly("hello-world", "hello-world-2", "hello-world")
     }
 
     @ParameterizedTest

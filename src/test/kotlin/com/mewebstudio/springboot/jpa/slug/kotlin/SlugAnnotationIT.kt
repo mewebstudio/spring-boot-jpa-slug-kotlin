@@ -18,6 +18,7 @@ import jakarta.persistence.MappedSuperclass
 import jakarta.persistence.Table
 import jakarta.persistence.UniqueConstraint
 import org.assertj.core.api.Assertions.assertThat
+import org.hibernate.annotations.Formula
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -259,6 +260,69 @@ class Seat(
 }
 
 /**
+ * A composite identifier with a part that is called "id".
+ *
+ * @property tenant The first part.
+ * @property id     The second part. It does not identify anything on its own.
+ */
+data class TenantKey(
+    var tenant: String = "",
+    var id: Long = 0
+) : Serializable
+
+/**
+ * One part of the composite identifier is called "id".
+ *
+ * @property tenant The first part of the identifier.
+ * @property id     The second part of the identifier.
+ * @property title  The source of the slug.
+ */
+@Entity
+@Table(name = "invitations")
+@IdClass(TenantKey::class)
+@EntityListeners(SlugListener::class)
+class Invitation(
+    @Id
+    var tenant: String = "",
+    @Id
+    var id: Long = 0,
+    @SlugSource
+    var title: String = ""
+) : ISluggable {
+    /** The slug. */
+    @Slug
+    @Column(unique = true, nullable = false)
+    var permalink: String? = null
+}
+
+/**
+ * Built from a value that the database computes.
+ *
+ * @property id     Assigned by the application.
+ * @property title  The first part of the slug.
+ * @property weight Decides about the [size].
+ */
+@Entity
+@Table(name = "parcels")
+@EntityListeners(SlugListener::class)
+@SlugSource("title", "size")
+class Parcel(
+    @Id
+    var id: String = "",
+    var title: String = "",
+    var weight: Int = 0
+) : ISluggable {
+    /** The second part of the slug. Hibernate reads it together with the entity. */
+    @Formula("case when weight > 10 then 'large' else 'small' end")
+    var size: String? = null
+
+    /** The slug. */
+    @Slug
+    @Column(unique = true, nullable = false)
+    var permalink: String? = null
+}
+
+/**
  * Field access and a single identifier with another name. The property "id" is not the identifier.
  *
  * @property code  The identifier, assigned by the application.
@@ -460,6 +524,32 @@ class SlugAnnotationIT(
                 marks.map { entityManager.find(Seat::class.java, it).permalink }
         }
         assertThat(slugs).containsExactly("hello-world", "hello-world-2", "hello-world", "hello-world-2")
+    }
+
+    @Test
+    fun `supports a composite identifier with a part called id`() {
+        val keys = listOf(TenantKey("a", 1), TenantKey("b", 1))
+        keys.forEach { (tenant, id) -> persist(Invitation(tenant, id, "Hello World")) }
+
+        update(Invitation::class.java, keys[0]) { it.title = "Goodbye World" }
+        update(Invitation::class.java, keys[1]) { it.title = "Goodbye World" }
+
+        assertThat(inTransaction { keys.map { entityManager.find(Invitation::class.java, it).permalink } })
+            .containsExactly("goodbye-world", "goodbye-world-2")
+        assertThat(keys.map { slugConfiguration.slugExists(Invitation::class, "goodbye-world", it) })
+            .containsExactly(false, true)
+    }
+
+    @Test
+    fun `builds a slug from a value that the database computes`() {
+        val parcel = persist(Parcel("p-1", "Books", 20))
+        assertThat(stored(parcel).permalink).describedAs("nothing is computed before the insert").isEqualTo("books")
+
+        update(Parcel::class.java, parcel.id) { it.permalink = null }
+        assertThat(stored(parcel).permalink).isEqualTo("books-large")
+
+        update(Parcel::class.java, parcel.id) { it.title = "Tools" }
+        assertThat(stored(parcel).permalink).isEqualTo("tools-large")
     }
 
     @Test

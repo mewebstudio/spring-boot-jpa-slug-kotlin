@@ -9,13 +9,10 @@ object SlugRegistry {
      *
      * @param fieldName The field name on the dependent entity that holds the reference to the intermediate entity.
      * @param entityName The JPQL entity name for the dependent entity.
-     * @param sourceProperty The property of the intermediate entity that the slug is built from. If `null`, any update
-     * of the intermediate entity refreshes the slug.
      */
-    data class CascadeDependency @JvmOverloads constructor(
+    data class CascadeDependency(
         val fieldName: String,
-        val entityName: String,
-        val sourceProperty: String? = null
+        val entityName: String
     ) {
         init {
             require(SAFE_IDENTIFIER.matches(fieldName)) { "Invalid field name for slug cascade: $fieldName" }
@@ -23,11 +20,21 @@ object SlugRegistry {
         }
     }
 
+    /**
+     * A registered dependency, and what is known about it. Not part of [CascadeDependency]: another property there
+     * would change the methods that applications are compiled against.
+     *
+     * @property dependency     The dependency.
+     * @property sourceProperty The property of the intermediate entity that the slug is built from. Null means that any
+     * update of the intermediate entity can matter.
+     */
+    internal class CascadeSource(val dependency: CascadeDependency, val sourceProperty: String?)
+
     /** Generates the slugs of all entities in this JVM. Null until [EnableSlug] or the application has set it. */
     private var slugProvider: ISluggableProvider? = null
 
     /** The entities whose slugs depend on another one, by the class of that intermediate entity (e.g. `Category`). */
-    private val cascadeDependents = mutableMapOf<Class<*>, MutableList<CascadeDependency>>()
+    private val cascadeDependents = mutableMapOf<Class<*>, MutableList<CascadeSource>>()
 
     /**
      * Sets the global slug provider to be used for generating slugs.
@@ -81,15 +88,24 @@ object SlugRegistry {
     fun getSlugProvider(): ISlugProvider = getSluggableProvider().toSlugProvider()
 
     /**
-     * Registers a dependent entity that needs its slug refreshed when an intermediate entity updates.
+     * Registers a dependent entity that needs its slug refreshed when any property of an intermediate entity updates.
      *
      * @param intermediateClass The class of the intermediate entity (e.g. Category).
      * @param dep The [CascadeDependency] describing the dependent entity and its slug field.
      * @throws IllegalArgumentException if the field name or entity name in [dep] is
      * invalid according to JPA identifier rules.
      */
-    fun registerCascadeDependent(intermediateClass: Class<*>, dep: CascadeDependency) {
-        cascadeDependents.getOrPut(intermediateClass) { mutableListOf() }.add(dep)
+    fun registerCascadeDependent(intermediateClass: Class<*>, dep: CascadeDependency) =
+        registerCascadeSource(intermediateClass, CascadeSource(dep, sourceProperty = null))
+
+    /**
+     * Registers a dependent entity that needs its slug refreshed when an intermediate entity updates.
+     *
+     * @param intermediateClass The class of the intermediate entity (e.g. Category).
+     * @param source            The dependency, and the property of the intermediate entity that it is about.
+     */
+    internal fun registerCascadeSource(intermediateClass: Class<*>, source: CascadeSource) {
+        cascadeDependents.getOrPut(intermediateClass) { mutableListOf() }.add(source)
     }
 
     /**
@@ -100,6 +116,15 @@ object SlugRegistry {
      * @return A list of [CascadeDependency] instances describing the dependent entities and their slug
      */
     fun getCascadeDependents(clazz: Class<*>): List<CascadeDependency> =
+        getCascadeSources(clazz).map { it.dependency }
+
+    /**
+     * Retrieves what [getCascadeDependents] returns, together with what is known about each dependency.
+     *
+     * @param clazz The class of the intermediate entity (e.g. Category).
+     * @return The dependencies.
+     */
+    internal fun getCascadeSources(clazz: Class<*>): List<CascadeSource> =
         generateSequence(clazz) { it.superclass }.flatMap { cascadeDependents[it].orEmpty() }.toList()
 
     /**

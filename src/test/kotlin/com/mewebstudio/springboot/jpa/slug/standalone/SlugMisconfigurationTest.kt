@@ -4,6 +4,7 @@ import com.mewebstudio.springboot.jpa.slug.kotlin.ISluggable
 import com.mewebstudio.springboot.jpa.slug.kotlin.Slug
 import com.mewebstudio.springboot.jpa.slug.kotlin.SlugListener
 import com.mewebstudio.springboot.jpa.slug.kotlin.SlugSource
+import jakarta.persistence.Column
 import jakarta.persistence.Embeddable
 import jakarta.persistence.Embedded
 import jakarta.persistence.Entity
@@ -18,6 +19,7 @@ import jakarta.persistence.PreUpdate
 import jakarta.persistence.Transient
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.hibernate.annotations.Formula
 import org.hibernate.engine.spi.SessionFactoryImplementor
 import org.hibernate.jpa.event.spi.CallbackType
 import org.junit.jupiter.api.Test
@@ -351,6 +353,69 @@ class Correct(
 ) : WithPermalink()
 
 /**
+ * Computes a value in the database, next to a slug.
+ *
+ * @property title The source of the slug.
+ */
+@Entity
+class WithFormula(
+    @SlugSource
+    var title: String = ""
+) : WithPermalink() {
+    /** Computed in every query. There is no column for it. */
+    @Formula("upper(title)")
+    var heading: String? = null
+}
+
+/**
+ * Computes a value in the database, and has nothing to do with slugs.
+ *
+ * @property id Assigned by the application.
+ */
+@Entity
+class UnrelatedWithFormula(
+    @Id
+    var id: String = ""
+) {
+    /** Computed in every query. It has the name that the property for the slug used to have. */
+    @Formula("upper(id)")
+    var slug: String? = null
+}
+
+/** Marks a value that is computed in the database. */
+@Entity
+class SlugAsFormula : Identified() {
+    /** There is no column for it. */
+    @Slug
+    @Formula("lower(id)")
+    var permalink: String? = null
+}
+
+/**
+ * Marks a property that Hibernate reads, but never writes.
+ *
+ * @property permalink The slug would be lost.
+ */
+@Entity
+class ReadOnlySlug(
+    @Slug
+    @Column(insertable = false, updatable = false)
+    var permalink: String? = null
+) : Identified()
+
+/**
+ * Has a slug that is stored on insert, and stays as it is.
+ *
+ * @property permalink The slug.
+ */
+@Entity
+class PermanentSlug(
+    @Slug
+    @Column(updatable = false)
+    var permalink: String? = null
+) : Identified()
+
+/**
  * Proves that a slug that cannot work stops the application from starting, with a message that names the entity and the
  * reason. Runs without Spring and without a database.
  */
@@ -365,6 +430,17 @@ class SlugMisconfigurationTest {
     @MethodSource("misconfigurations")
     fun `fails at start-up`(entity: KClass<*>, message: String) {
         assertStartFails(entity.java, message = message)
+    }
+
+    @Test
+    fun `accepts computed properties next to the slug and elsewhere`() {
+        assertThat(entitiesOf(WithFormula::class.java, UnrelatedWithFormula::class.java))
+            .containsExactlyInAnyOrder("WithFormula", "UnrelatedWithFormula")
+    }
+
+    @Test
+    fun `accepts a slug that is only written on insert`() {
+        assertThat(entitiesOf(PermanentSlug::class.java)).containsExactly("PermanentSlug")
     }
 
     @Test
@@ -493,6 +569,16 @@ class SlugMisconfigurationTest {
                 TransientSlug::class,
                 "@Slug on 'permalink' of {} is not possible: " +
                     "it is not a persistent property with a column of its own, or it is the identifier"
+            ),
+            arguments(
+                SlugAsFormula::class,
+                "@Slug on 'permalink' of {} is not possible: " +
+                    "it is not a persistent property with a column of its own, or it is the identifier"
+            ),
+            arguments(
+                ReadOnlySlug::class,
+                "The slug of {} would never be stored: its property 'permalink' is mapped with insertable = false " +
+                    "and updatable = false. Remove one of the two"
             ),
             arguments(
                 SlugAsIdentifier::class,

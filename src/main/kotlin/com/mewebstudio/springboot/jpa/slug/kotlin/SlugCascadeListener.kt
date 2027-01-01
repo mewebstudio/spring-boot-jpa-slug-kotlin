@@ -30,6 +30,7 @@ import org.hibernate.event.spi.PostUpdateEventListener
 import org.hibernate.persister.entity.EntityPersister
 import org.hibernate.query.criteria.HibernateCriteriaBuilder
 import org.hibernate.query.criteria.JpaCriteriaUpdate
+import org.hibernate.type.descriptor.java.JavaType
 import java.util.Collections
 import java.util.IdentityHashMap
 
@@ -71,9 +72,10 @@ class SlugCascadeListener(
     override fun onPostUpdate(event: PostUpdateEvent) {
         val updatedEntity = event.entity
         val slugMapping = mappings.find(updatedEntity.javaClass)
-        val dependents = SlugRegistry.getCascadeDependents(updatedEntity::class.java)
+        val dependents = SlugRegistry.getCascadeSources(updatedEntity::class.java)
             .filter { isSourceUpdated(event, it) }
-            .distinctBy { it.entityName to it.fieldName }
+            .map { it.dependency }
+            .distinct()
         if (dependents.isEmpty() && slugMapping == null) return
 
         val transaction = SlugTransaction.current()
@@ -168,14 +170,14 @@ class SlugCascadeListener(
      * Tells whether an update touched the property that the dependent slugs are built from. This saves the queries for
      * updates that cannot matter.
      *
-     * @param event      The update.
-     * @param dependency The dependency on the updated entity.
+     * @param event  The update.
+     * @param source The dependency on the updated entity.
      * @return True if the property has changed, or if that is unknown: it is a computed property, or Hibernate did not
      * record the changes.
      */
-    private fun isSourceUpdated(event: PostUpdateEvent, dependency: SlugRegistry.CascadeDependency): Boolean {
+    private fun isSourceUpdated(event: PostUpdateEvent, source: SlugRegistry.CascadeSource): Boolean {
         val dirtyProperties = event.dirtyProperties ?: return true
-        val index = event.persister.propertyNames.indexOf(dependency.sourceProperty)
+        val index = event.persister.propertyNames.indexOf(source.sourceProperty)
         return index < 0 || index in dirtyProperties
     }
 
@@ -204,6 +206,20 @@ class SlugCascadeListener(
         private val updates: List<SlugTransaction.PendingUpdate>,
         private val session: SessionImplementor
     ) {
+        /**
+         * What was known about a dependent before its row was locked. Another transaction can have changed the row in
+         * the meantime.
+         *
+         * @property dependent The managed entity. It is read again under the lock.
+         */
+        private inner class Observation(val dependent: ISluggable) {
+            /** Its slug at that time. */
+            val slug: String? = mappings.slugOf(dependent)
+
+            /** What the slug was built from, or null if that is unknown. */
+            val source: String? = previousSourceOf(dependent)
+        }
+
         /** Who chose the slugs that this flush has written, by entity instance. */
         private val slugOrigins = IdentityHashMap<Any, SlugOrigin>()
 
@@ -233,19 +249,16 @@ class SlugCascadeListener(
          * @throws OptimisticLockException if another transaction deleted a dependent. The transaction can be repeated.
          */
         fun run() {
-            val (assigned, candidates) = findDependents()
+            val (assigned, candidates) = findDependents().asSequence()
                 .filterNot { isUpToDate(it) }
-                .sortedWith(lockOrder)
+                .map(::RowKey).sorted().map { it.entity }
                 .partition { slugOrigins[it] == SlugOrigin.ASSIGNED }
-            val slugsRead = candidates.map(mappings::slugOf)
-            candidates.forEach { reload(it, LockModeType.PESSIMISTIC_WRITE) }
+            val observations = candidates.map(::Observation)
+            candidates.forEach(::lock)
 
-            val changed = mutableListOf<ISluggable>()
-            val manual = assigned.toMutableList()
-            for ((dependent, slugRead) in candidates.zip(slugsRead)) {
-                if (refreshSlug(dependent)) continue
-                if (mappings.slugOf(dependent) == slugRead) manual += dependent else changed += dependent
-            }
+            val (manual, changed) = observations.filterNot(::refreshSlug)
+                .partition { mappings.slugOf(it.dependent) == it.slug }
+                .let { (same, other) -> assigned + same.map { it.dependent } to other.map { it.dependent } }
             report(changed) { logger.warn("Kept slugs that another transaction has changed: $it") }
             report(manual) { logger.info("Kept slugs that were not generated from the previous values: $it") }
         }
@@ -313,31 +326,46 @@ class SlugCascadeListener(
          * Tells whether the application chose the slug of a dependent, so that it has to be kept. That is not the case
          * if the library generated the slug in this flush, or from values that this flush has replaced.
          *
-         * @param dependent The entity to check, in the state that is stored.
+         * @param observation What was known about the entity before it was locked. It has been read again since then.
          * @return True if the application chose the slug, or if its origin is unknown. A missing slug counts as
          * generated.
          */
-        private fun isAssigned(dependent: ISluggable): Boolean {
+        private fun isAssigned(observation: Observation): Boolean {
+            val dependent = observation.dependent
             val slug = mappings.slugOf(dependent)
             if (slug.isNullOrBlank() || slugOrigins[dependent] == SlugOrigin.GENERATED) return false
-            return !SlugListener.isGeneratedFromPrevious(slug, previousStates[dependent] ?: dependent) {
+            val source = previousSourceOf(dependent)
+            if (!SlugListener.isGeneratedFrom(slug, source)) return true
+            // The library replaces a slug only if its source has changed. Otherwise, another transaction assigned it.
+            return !observation.slug.isNullOrBlank() && slug != observation.slug &&
+                SlugUtil.generate(source) == SlugUtil.generate(observation.source)
+        }
+
+        /**
+         * Reads what the slug of a dependent was built from before this flush.
+         *
+         * @param dependent The entity.
+         * @return The source, or null if it is empty or cannot be read.
+         */
+        private fun previousSourceOf(dependent: ISluggable): String? =
+            SlugListener.findPreviousSource(previousStates[dependent] ?: dependent) {
                 previousStates[Hibernate.unproxy(it)] ?: it
             }
-        }
 
         /**
          * Gives a locked dependent a new slug, unless its slug was chosen by the application.
          *
-         * @param dependent The entity, read again after it was locked.
+         * @param observation What was known about the entity before it was locked. It has been read again since then.
          * @return False if the slug was kept, although it does not match the current values.
          */
-        private fun refreshSlug(dependent: ISluggable): Boolean {
+        private fun refreshSlug(observation: Observation): Boolean {
+            val dependent = observation.dependent
             if (isUpToDate(dependent)) return true
-            if (isAssigned(dependent)) {
+            if (isAssigned(observation)) {
                 // Another transaction can have refreshed the slug after a change that this session has not seen yet.
                 reloadSources(dependent)
                 if (isUpToDate(dependent)) return true
-                if (isAssigned(dependent)) return false
+                if (isAssigned(observation)) return false
             }
             replaceSlug(dependent)
             return true
@@ -354,20 +382,57 @@ class SlugCascadeListener(
             SlugListener.findSlugFieldValue(dependent) { value -> value.also { sources += Hibernate.unproxy(it) } }
             sources.filter { it !in slugOrigins && session.persistenceContext.isEntryFor(it) }
                 .filter(reloaded::add)
-                .forEach { reload(it, LockModeType.NONE) }
+                .forEach(::reload)
+        }
+
+        /**
+         * Locks the row of a dependent until the end of the transaction, and reads the entity again.
+         *
+         * These are two queries, because a refresh with a lock mode is not always possible: Hibernate 7 cannot lock an
+         * entity that has a composite identifier and an eager association.
+         *
+         * @param dependent The managed entity.
+         * @throws OptimisticLockException if the row no longer exists.
+         */
+        private fun lock(dependent: ISluggable) {
+            lockQuery(dependent.javaClass, session.persistenceContext.getEntry(dependent)).resultList
+            reload(dependent)
+        }
+
+        /**
+         * Builds the query that locks the row with the slug of one entity. It does not flush.
+         *
+         * @param type  The class of the entity.
+         * @param entry How the entity was read.
+         * @return The query, ready to be executed.
+         */
+        private fun lockQuery(type: Class<out ISluggable>, entry: EntityEntry): Query {
+            val mapping = mappings.of(type)
+            val builder: CriteriaBuilder = entityManager.criteriaBuilder
+            val query: CriteriaQuery<String> = builder.createQuery(String::class.java)
+            val root: Root<out ISluggable> = query.from(type)
+            query.select(root.get(mapping.property)).where(
+                builder.equal(
+                    root.get<Any>(mapping.idProperty),
+                    builder.parameter(entry.persister.identifierType.returnedClass, "id")
+                )
+            )
+            return entityManager.createQuery(query)
+                .setParameter("id", entry.id)
+                .setFlushMode(FlushModeType.COMMIT)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE)
         }
 
         /**
          * Replaces the state of a managed entity by the stored one. Nothing is lost: the flush has written all changes.
          *
-         * @param entity   The entity to read again.
-         * @param lockMode [LockModeType.PESSIMISTIC_WRITE] to lock its row until the end of the transaction as well.
+         * @param entity The entity to read again.
          * @throws OptimisticLockException if the row no longer exists. Spring turns it into an exception that
          * says "try again".
          */
-        private fun reload(entity: Any, lockMode: LockModeType) {
+        private fun reload(entity: Any) {
             try {
-                entityManager.refresh(entity, lockMode)
+                entityManager.refresh(entity, LockModeType.NONE)
             } catch (e: RuntimeException) {
                 // Hibernate 6 throws its own exception here, Hibernate 7 the one of JPA
                 if (e !is UnresolvableObjectException && e !is EntityNotFoundException) throw e
@@ -402,7 +467,7 @@ class SlugCascadeListener(
             }
 
             // The dependent is managed. Without this, a later update of it would write the old slug back.
-            reload(dependent, LockModeType.NONE)
+            reload(dependent)
         }
 
         /**
@@ -475,21 +540,64 @@ class SlugCascadeListener(
             )
         }
 
-        /** The order in which rows are locked: by type, then by identifier. It must not depend on the transaction. */
-        private val lockOrder: Comparator<ISluggable> =
-            compareBy<ISluggable> { session.persistenceContext.getEntry(it).persister.rootEntityName }
-                .thenComparator { a, b -> compareIds(mappings.idOf(a), mappings.idOf(b)) }
+        /**
+         * Defines the order in which rows are locked: by type, then by the columns of the identifier. It is the same in
+         * every transaction, and two rows are never equal.
+         *
+         * @property entity A managed entity.
+         */
+        private inner class RowKey(val entity: ISluggable) : Comparable<RowKey> {
+            /** The name of the type at the root of the hierarchy, because all its subclasses share the identifiers. */
+            private val type: String
+
+            /** What the row has in the columns of its identifier. */
+            private val columns: List<ColumnValue<*>>
+
+            init {
+                val entry = session.persistenceContext.getEntry(entity)
+                type = entry.persister.rootEntityName
+                columns = buildList {
+                    entry.persister.identifierMapping.forEachJdbcValue(
+                        entry.id, { _, value, mapping -> add(ColumnValue(mapping.jdbcJavaType, value)) }, session
+                    )
+                }
+            }
+
+            /**
+             * Compares the types first, then column by column.
+             *
+             * @param other Another row.
+             * @return A negative number, zero for the same row, or a positive number.
+             */
+            override fun compareTo(other: RowKey): Int = type.compareTo(other.type).takeIf { it != 0 }
+                ?: columns.zip(other.columns).firstNotNullOfOrNull { (a, b) -> a.compareTo(b).takeIf { it != 0 } }
+                ?: 0
+        }
+    }
+
+    /**
+     * The value of a column that belongs to an identifier.
+     *
+     * @param T     The class of the value.
+     * @param value The value.
+     * @property type Hibernate's description of the class.
+     */
+    private class ColumnValue<T>(private val type: JavaType<T>, value: Any?) {
+        /** The value. */
+        private val value: T = type.javaTypeClass.cast(value)
 
         /**
-         * Compares two identifiers of the same type.
+         * Compares the values.
          *
-         * @param a The first identifier.
-         * @param b The second identifier.
-         * @return A negative number, zero or a positive number. Composite identifiers are not comparable; their text is
-         * the next best order, provided that it shows their values.
+         * @param other The value of another row in the same column.
+         * @return A negative number, zero for the same value, or a positive number. Values without an order, such as
+         * bytes, are compared by the text that Hibernate has for them.
          */
-        private fun compareIds(a: Any?, b: Any?): Int =
-            if (a is Comparable<*> && b is Comparable<*>) compareValues(a, b) else compareValues("$a", "$b")
+        fun compareTo(other: ColumnValue<*>): Int {
+            val otherValue = type.javaTypeClass.cast(other.value)
+            val comparator = type.comparator ?: compareBy { type.toString(it) }
+            return comparator.compare(value, otherValue)
+        }
     }
 
     /** Holds the logger. */
