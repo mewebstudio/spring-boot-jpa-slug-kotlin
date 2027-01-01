@@ -134,7 +134,7 @@ internal class SlugTransaction private constructor() : TransactionSynchronizatio
     /** The reservations whose session is not known yet, see [assignTo]. */
     private val unassigned = mutableListOf<Reservation>()
 
-    /** What has been written since the cascade ran last. */
+    /** The changes that have been written since the last run of the cascade. */
     private val pendingUpdates = mutableListOf<PendingUpdate>()
 
     /**

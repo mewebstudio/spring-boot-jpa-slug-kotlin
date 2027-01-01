@@ -49,12 +49,16 @@ class SlugSourcesTest {
 
     @Test
     fun `uses an annotated property of a superclass`() {
-        assertThat(SlugListener.findSlugFieldValue(Inheriting())).isEqualTo("Name")
+        val entity = Inheriting()
+
+        assertThat(SlugListener.findSlugFieldValue(entity)).isEqualTo("Name").isNotEqualTo(entity.note)
     }
 
     @Test
     fun `prefers the names on the class`() {
-        assertThat(SlugListener.findSlugFieldValue(OnClass())).isEqualTo("Title by Name")
+        val entity = OnClass()
+
+        assertThat(SlugListener.findSlugFieldValue(entity)).isEqualTo("Title by Name").isNotEqualTo(entity.title)
     }
 
     @Test

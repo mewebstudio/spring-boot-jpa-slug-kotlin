@@ -45,31 +45,25 @@ class TwoPersistentSlugs(
 /**
  * Uses the former annotation, for an entity with the new one.
  *
- * @property id   Assigned by the application.
- * @property name The source of the slug.
+ * @property id        Assigned by the application.
+ * @property name      The source of the slug.
+ * @property permalink The slug.
  */
 @MappedSuperclass
 abstract class LegacyNamed(
     @Id
     var id: String = "",
     @SlugField
-    var name: String = ""
-)
-
-/**
- * Uses the new annotation, and inherits the former one.
- *
- * @property title     The source of the slug.
- * @property permalink The slug.
- */
-@Entity
-@EntityListeners(SlugListener::class)
-class TwoSourceAnnotations(
-    @SlugSource
-    var title: String = "",
+    var name: String = "",
     @Slug
     var permalink: String? = null
-) : LegacyNamed(), ISluggable
+)
+
+/** Uses the new annotation, and inherits the former one. */
+@Entity
+@EntityListeners(SlugListener::class)
+@SlugSource("name")
+class TwoSourceAnnotations : LegacyNamed(), ISluggable
 
 /**
  * Implements the former interface, but does not mention the listener.
@@ -271,8 +265,11 @@ class LegacyMisconfigurationTest {
 
     @Test
     fun `starts with a former entity that has a computed property`(output: CapturedOutput) {
-        withSessionFactory(LegacyWithFormula::class.java) { }
+        val properties = withSessionFactory(LegacyWithFormula::class.java) { factory ->
+            factory.metamodel.entity(LegacyWithFormula::class.java).attributes.map { it.name }
+        }
 
+        assertThat(properties).contains(LegacyWithFormula::slug.name, LegacyWithFormula::heading.name)
         assertThat(output.setupWarningsFor(LegacyWithFormula::class.java)).isEmpty()
     }
 

@@ -15,6 +15,7 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.TestConstructor
 
 /**
  * The former annotation on a property.
@@ -33,7 +34,10 @@ class LegacyBrand(
     var name: String = "",
     @Column(unique = true, nullable = false)
     override var slug: String? = null
-) : ISlugSupport<String>
+) : ISlugSupport<String>, Valued {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, name)
+}
 
 /**
  * The former annotation on the class, with a path into a related entity and a separator.
@@ -58,7 +62,10 @@ class LegacyProduct(
     var note: String = "note",
     @Column(unique = true, nullable = false)
     override var slug: String? = null
-) : ISlugSupport<String>
+) : ISlugSupport<String>, Valued {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, brand, model, note)
+}
 
 /**
  * Proves that entities that still use `@SlugField` behave as before. Runs in a Spring Boot context against PostgreSQL.
@@ -66,6 +73,7 @@ class LegacyProduct(
  * @param entityManagerFactory The factory of the application under test.
  * @param jdbc                 Reads and changes rows without Hibernate.
  */
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 @SpringBootTest(classes = [CascadeTestApplication::class])
 class LegacySlugFieldIT(
     entityManagerFactory: EntityManagerFactory,
@@ -87,8 +95,8 @@ class LegacySlugFieldIT(
         val product = persist(LegacyProduct("p-1", brand, "Rocket"))
         assertThat(stored(product).slug).isEqualTo("acme-by-rocket")
 
-        update(LegacyBrand::class.java, brand.id) { it.name = "Emca" }
+        update(LegacyBrand::class.java, brand.id) { it.name = "Apex" }
 
-        assertThat(stored(product).slug).isEqualTo("emca-by-rocket")
+        assertThat(stored(product).slug).isEqualTo("apex-by-rocket")
     }
 }

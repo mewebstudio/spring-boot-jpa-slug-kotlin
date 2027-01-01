@@ -19,19 +19,18 @@ import jakarta.persistence.Transient
 import jakarta.persistence.UniqueConstraint
 import jakarta.persistence.Version
 import java.math.BigDecimal
+import org.assertj.core.api.Assertions.assertThat
 import org.hibernate.annotations.Generated
 import org.junit.jupiter.api.BeforeEach
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.core.JdbcTemplate
-import org.springframework.jdbc.core.queryForList
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.orm.jpa.JpaTransactionManager
 import org.springframework.orm.jpa.SharedEntityManagerCreator
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
-import org.springframework.test.context.TestConstructor
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.postgresql.PostgreSQLContainer
@@ -154,8 +153,21 @@ class PrefixSlugGenerator : ISlugGenerator {
 @EnableSlug(generator = PrefixSlugGenerator::class, cascade = true)
 class CustomGeneratorTestApplication
 
+/**
+ * Knows which values the application has given it. The library writes nothing but slugs, so these values have to be the
+ * same after an entity has been saved, see [SlugIntegrationTest.persist].
+ */
+interface Valued {
+    /**
+     * Lists the values.
+     *
+     * @return Everything that is neither a slug nor written by the database, by Hibernate or by a callback.
+     */
+    fun values(): List<Any?>
+}
+
 /** Lets the tests read the slug of any entity. The library knows nothing of it: it looks for [Slug]. */
-interface Slugged : ISluggable {
+interface Slugged : ISluggable, Valued {
     /** The slug. The entities mark their implementation with [Slug]. */
     var slug: String?
 }
@@ -201,6 +213,9 @@ class Post(
 ) : EntityWithSlug() {
     /** Not part of the slug: a change of it must leave the slug alone. */
     var note: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(title, note)
 }
 
 /**
@@ -221,7 +236,10 @@ class AssignedPost(
     @Slug
     @Column(unique = true, nullable = false)
     override var slug: String? = null
-) : Slugged
+) : Slugged {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
+}
 
 /**
  * Like [AssignedPost], but it does something else when it is saved, such as writing a protocol.
@@ -250,6 +268,9 @@ class NotifyingPost(
     /** Calls [beforeInsert]. */
     @PrePersist
     fun notifyOthers() = beforeInsert()
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
 }
 
 /** An enum as part of a slug. */
@@ -271,7 +292,10 @@ class Edition(
     var number: Long? = null,
     @Enumerated(EnumType.STRING)
     var format: EditionFormat? = null
-) : EntityWithUniqueSlug()
+) : EntityWithUniqueSlug() {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(title, number, format)
+}
 
 /**
  * The reference is issued by the database, so it is unknown until the row has been inserted.
@@ -296,6 +320,9 @@ class Listing(
 
     /** Not part of the slug: a change of it must leave the slug alone. */
     var note: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(title, note)
 }
 
 /**
@@ -309,7 +336,10 @@ class Listing(
 class Ticket(
     @SlugSource
     var number: Long = 0
-) : EntityWithUniqueSlug()
+) : EntityWithUniqueSlug() {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(number)
+}
 
 /**
  * The slug is unique per locale only.
@@ -329,6 +359,9 @@ class Translation(
     @Slug
     @Column(nullable = false)
     override var slug: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(locale, title)
 }
 
 /**
@@ -338,7 +371,7 @@ class Translation(
  */
 @Entity
 @Table(name = "categories")
-class Category(var name: String = "") : EntityWithUuid() {
+class Category(var name: String = "") : EntityWithUuid(), Valued {
     /** Not part of any slug. */
     var description: String? = null
 
@@ -346,6 +379,9 @@ class Category(var name: String = "") : EntityWithUuid() {
     @get:Transient
     val label: String
         get() = "$name label"
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(name, description)
 }
 
 /**
@@ -365,6 +401,9 @@ class Article(
 ) : EntityWithUniqueSlug() {
     /** Not part of the slug: a change of it must leave the slug alone. */
     var note: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(category, title, note)
 }
 
 /**
@@ -388,6 +427,9 @@ class ArticleTranslation(
     @Slug
     @Column(nullable = false)
     override var slug: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(locale, category, title)
 }
 
 /**
@@ -411,6 +453,9 @@ class Guide(
     @Slug
     @Column(name = "url_slug", nullable = false)
     override var slug: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(locale, category, title)
 }
 
 /**
@@ -442,6 +487,9 @@ class Page(
     @Slug
     @Column(nullable = false)
     override var slug: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, locale, tenant, title)
 }
 
 /** Holds an entity class, whose name in queries is therefore not its simple name. */
@@ -460,7 +508,10 @@ object Newsroom {
         @ManyToOne(fetch = FetchType.LAZY)
         var category: Category? = null,
         var title: String = ""
-    ) : EntityWithUniqueSlug()
+    ) : EntityWithUniqueSlug() {
+        /** @return What the application has set, apart from the slug. */
+        override fun values() = listOf(category, title)
+    }
 }
 
 /**
@@ -477,7 +528,10 @@ class Circular(
     @ManyToOne(fetch = FetchType.LAZY)
     var category: Category? = null,
     var title: String = ""
-) : EntityWithUniqueSlug()
+) : EntityWithUniqueSlug() {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(category, title)
+}
 
 /**
  * Like [Article], with optimistic locking.
@@ -500,6 +554,9 @@ class VersionedArticle(
     /** Incremented by every update, whoever makes it. */
     @Version
     var version: Long = 0
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(category, title, note)
 }
 
 /**
@@ -516,7 +573,10 @@ class LabelledArticle(
     @ManyToOne(fetch = FetchType.LAZY)
     var category: Category? = null,
     var title: String = ""
-) : EntityWithUniqueSlug()
+) : EntityWithUniqueSlug() {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(category, title)
+}
 
 /**
  * Built from two related entities of the same type.
@@ -533,7 +593,10 @@ class Comparison(
     var first: Category? = null,
     @ManyToOne(fetch = FetchType.LAZY)
     var second: Category? = null
-) : EntityWithUniqueSlug()
+) : EntityWithUniqueSlug() {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(first, second)
+}
 
 /**
  * Single table: the unique constraint covers all subclasses.
@@ -554,7 +617,10 @@ abstract class Publication(
     @Slug
     @Column(unique = true, nullable = false)
     override var slug: String? = null
-) : Slugged
+) : Slugged {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
+}
 
 /**
  * One type of [Publication].
@@ -608,6 +674,9 @@ class Photo(
     @Slug
     @Column(name = "slug")
     override var slug: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, locale, title)
 }
 
 /**
@@ -631,6 +700,9 @@ class Video(
     @Slug
     @Column(name = "slug")
     override var slug: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, language, title)
 }
 
 /**
@@ -652,7 +724,10 @@ abstract class Vehicle(
     @Slug
     @Column(unique = true, nullable = false)
     override var slug: String? = null
-) : Slugged
+) : Slugged {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
+}
 
 /**
  * One type of [Vehicle].
@@ -693,7 +768,10 @@ abstract class Document(
     @Slug
     @Column(unique = true, nullable = false)
     override var slug: String? = null
-) : Slugged
+) : Slugged {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
+}
 
 /**
  * One type of [Document].
@@ -734,7 +812,10 @@ class Contract(
     @Slug
     @Column(unique = true, nullable = false)
     override var slug: String? = null
-) : Slugged
+) : Slugged {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
+}
 
 /**
  * A [Contract] with a table and a constraint of its own.
@@ -767,6 +848,9 @@ class Tariff(
     @Slug
     @Column(nullable = false)
     override var slug: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, amount, title)
 }
 
 /**
@@ -786,7 +870,10 @@ abstract class Exhibit(
     @Slug
     @Column(unique = true, nullable = false)
     override var slug: String? = null
-) : Slugged
+) : Slugged {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
+}
 
 /**
  * One type of [Exhibit].
@@ -829,6 +916,9 @@ class Leaflet(
     @get:Slug
     @get:Column(unique = true, nullable = false)
     override var slug: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, locale, title)
 }
 
 /**
@@ -838,7 +928,7 @@ class Leaflet(
  */
 @Entity
 @Table(name = "authors")
-class Author(private var name: String = "") : EntityWithUuid() {
+class Author(private var name: String = "") : EntityWithUuid(), Valued {
     /**
      * Changes the name, which cannot be set from outside.
      *
@@ -847,6 +937,9 @@ class Author(private var name: String = "") : EntityWithUuid() {
     fun rename(name: String) {
         this.name = name
     }
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(name)
 }
 
 /**
@@ -871,7 +964,10 @@ class Essay(
     @ManyToOne(fetch = FetchType.LAZY)
     var author: Author? = null,
     var title: String = ""
-) : EntityWithUniqueSlug()
+) : EntityWithUniqueSlug() {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(author, title)
+}
 
 /**
  * Has a slug itself, and other slugs are built from it.
@@ -884,7 +980,10 @@ class Essay(
 class Section(
     @SlugSource
     var title: String = ""
-) : EntityWithUniqueSlug()
+) : EntityWithUniqueSlug() {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(title)
+}
 
 /**
  * Built from the slug of the related entity.
@@ -900,15 +999,20 @@ class Story(
     @ManyToOne(fetch = FetchType.LAZY)
     var section: Section? = null,
     var title: String = ""
-) : EntityWithUniqueSlug()
+) : EntityWithUniqueSlug() {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(section, title)
+}
 
 /**
  * What the integration tests share: a clean database, transactions and access to stored slugs.
  *
+ * Each subclass says itself that Spring provides its constructor parameters, because tools look for that on the class
+ * that runs.
+ *
  * @property entityManagerFactory The factory of the application under test.
  * @property jdbc                 Reads and changes rows without Hibernate.
  */
-@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 abstract class SlugIntegrationTest(
     protected val entityManagerFactory: EntityManagerFactory,
     protected val jdbc: JdbcTemplate
@@ -923,8 +1027,7 @@ abstract class SlugIntegrationTest(
     /** Empties all tables, so that slugs of other tests are not in the way. */
     @BeforeEach
     fun emptyTables() {
-        val tables = jdbc.queryForList<String>(SELECT_TABLES)
-        jdbc.execute("truncate ${tables.joinToString()}")
+        jdbc.execute(TRUNCATE_TABLES)
     }
 
     /**
@@ -940,12 +1043,17 @@ abstract class SlugIntegrationTest(
     }
 
     /**
-     * Saves a new entity in a transaction of its own.
+     * Saves a new entity in a transaction of its own, and expects that this changes nothing but its slug.
      *
      * @param entity The entity.
      * @return The same entity, detached.
      */
-    protected fun <T : Any> persist(entity: T): T = inTransaction { entity.also(entityManager::persist) }
+    protected fun <T : Valued> persist(entity: T): T {
+        val values = entity.values()
+        inTransaction { entityManager.persist(entity) }
+        assertThat(entity.values()).describedAs("values of ${entity.javaClass.simpleName}").isEqualTo(values)
+        return entity
+    }
 
     /**
      * Changes a stored entity in a transaction of its own.
@@ -993,24 +1101,30 @@ abstract class SlugIntegrationTest(
     protected fun <T> elsewhere(block: () -> T): T = CompletableFuture.supplyAsync(block).get(30, TimeUnit.SECONDS)
 
     /**
-     * Hides a table from the library while some code runs, so that its queries fail.
+     * Hides the table of the articles from the library while some code runs, so that its queries fail.
      *
-     * @param tableName The table.
-     * @param block     The code.
+     * @param block The code.
      */
-    protected fun withoutTable(tableName: String, block: () -> Unit) {
-        jdbc.execute("alter table $tableName rename to hidden_table")
+    protected fun withoutArticles(block: () -> Unit) {
+        jdbc.execute("alter table articles rename to hidden_table")
         try {
             block()
         } finally {
-            jdbc.execute("alter table hidden_table rename to $tableName")
+            jdbc.execute("alter table hidden_table rename to articles")
         }
     }
 
     /** Connects every application under test to the database. */
     companion object {
-        /** Lists the tables that Hibernate has created. */
-        private const val SELECT_TABLES = "select tablename from pg_tables where schemaname = 'public'"
+        /** Empties the tables that Hibernate has created, all at once because they refer to each other. */
+        private const val TRUNCATE_TABLES = """
+            do 'begin
+                execute (
+                    select ''truncate '' || string_agg(format(''%I'', tablename), '', '')
+                    from pg_tables where schemaname = ''public''
+                );
+            end'
+        """
 
         /**
          * Adds the properties of the server to the environment of the application. Spring calls it.

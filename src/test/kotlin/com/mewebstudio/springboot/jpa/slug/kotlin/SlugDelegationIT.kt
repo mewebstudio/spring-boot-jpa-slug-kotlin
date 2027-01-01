@@ -18,6 +18,7 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.TestConstructor
 
 /**
  * A listener of the application that leaves the slug to the library.
@@ -52,11 +53,14 @@ class Handover(
     @ManyToOne(fetch = FetchType.LAZY)
     var category: Category? = null,
     var title: String = ""
-) : EntityWithUuid(), ISluggable {
+) : EntityWithUuid(), ISluggable, Valued {
     /** The slug. */
     @Slug
     @Column(unique = true, nullable = false)
     var permalink: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(category, title)
 }
 
 /**
@@ -67,6 +71,7 @@ class Handover(
  * @param jdbc                 Reads and changes rows without Hibernate.
  */
 @ExtendWith(OutputCaptureExtension::class)
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 @SpringBootTest(classes = [CascadeTestApplication::class])
 class SlugDelegationIT(
     entityManagerFactory: EntityManagerFactory,

@@ -21,6 +21,7 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.TestConstructor
 
 /**
  * Has everything but the listener.
@@ -40,7 +41,10 @@ class LegacyUnheard(
     var category: Category? = null,
     var title: String = "",
     override var slug: String? = null
-) : ISlugSupport<String>
+) : ISlugSupport<String>, Valued {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, category, title)
+}
 
 /**
  * Has a listener, but not the one for slugs.
@@ -58,7 +62,10 @@ class LegacyMisheard(
     @SlugField
     var title: String = "",
     override var slug: String? = null
-) : ISlugSupport<String>
+) : ISlugSupport<String>, Valued {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
+}
 
 /**
  * Has everything but an interface.
@@ -76,7 +83,10 @@ class LegacyUnmarked(
     @SlugField
     var title: String = "",
     var slug: String? = null
-)
+) : Valued {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
+}
 
 /**
  * Has neither an interface nor the listener.
@@ -93,7 +103,10 @@ class LegacyBare(
     @SlugField
     var title: String = "",
     var slug: String? = null
-)
+) : Valued {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
+}
 
 /**
  * Stores its slug in a property that only the interface knows about.
@@ -109,7 +122,7 @@ class LegacyForwarding(
     override var id: String = "",
     @SlugField
     var title: String = ""
-) : ISlugSupport<String> {
+) : ISlugSupport<String>, Valued {
     /** Holds the slug. */
     @Column(nullable = false)
     var permalink: String? = null
@@ -121,6 +134,9 @@ class LegacyForwarding(
         set(value) {
             permalink = value
         }
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
 }
 
 /**
@@ -137,10 +153,13 @@ class LegacyTransient(
     override var id: String = "",
     @SlugField
     var title: String = ""
-) : ISlugSupport<String> {
+) : ISlugSupport<String>, Valued {
     /** The slug. */
     @Transient
     override var slug: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
 }
 
 /**
@@ -152,6 +171,7 @@ class LegacyTransient(
  * @property slugs             Tells whether a slug exists.
  */
 @ExtendWith(OutputCaptureExtension::class)
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 @SpringBootTest(classes = [CascadeTestApplication::class])
 class LegacySetupIT(
     entityManagerFactory: EntityManagerFactory,

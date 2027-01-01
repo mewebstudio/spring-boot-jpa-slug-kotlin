@@ -140,7 +140,7 @@ class SlugUtilTest {
     @DisplayName("Test generate with invalid input")
     fun `test generate with mixed case input`() {
         // Given
-        val input = "HeLLo WoRLd"
+        val input = "Hello WORLD"
         val expectedSlug = "hello-world"
 
         // When

@@ -102,7 +102,7 @@ object SlugRegistry {
      * Registers a dependent entity that needs its slug refreshed when an intermediate entity updates.
      *
      * @param intermediateClass The class of the intermediate entity (e.g. Category).
-     * @param source            The dependency, and the property of the intermediate entity that it is about.
+     * @param source            The dependency together with the property of the intermediate entity that it is about.
      */
     internal fun registerCascadeSource(intermediateClass: Class<*>, source: CascadeSource) {
         cascadeDependents.getOrPut(intermediateClass) { mutableListOf() }.add(source)

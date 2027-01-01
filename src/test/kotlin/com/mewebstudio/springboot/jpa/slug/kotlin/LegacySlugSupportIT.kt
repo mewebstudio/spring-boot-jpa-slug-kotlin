@@ -22,6 +22,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.TestConstructor
 
 /**
  * Keeps its slug in the property of the former interface, in a column of another name. Unique per locale only.
@@ -39,10 +40,13 @@ class LegacyJournal(
     var locale: String = "",
     @SlugSource
     var title: String = ""
-) : ISlugSupport<String> {
+) : ISlugSupport<String>, Valued {
     /** The slug. */
     @Column(name = "url_slug", nullable = false)
     override var slug: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, locale, title)
 }
 
 /**
@@ -59,7 +63,7 @@ class LegacyIssue(
     @ManyToOne(fetch = FetchType.LAZY)
     var journal: LegacyJournal? = null,
     var title: String = ""
-) : ISlugSupport<Long?> {
+) : ISlugSupport<Long?>, Valued {
     /** Issued by the insert. */
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -68,6 +72,9 @@ class LegacyIssue(
     /** The slug. */
     @Column(unique = true, nullable = false)
     override var slug: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(journal, title)
 }
 
 /**
@@ -84,7 +91,7 @@ class Brochure(
     override var id: String = "",
     @SlugSource
     var title: String = ""
-) : ISlugSupport<String> {
+) : ISlugSupport<String>, Valued {
     /** The slug. */
     @Slug
     @Column(unique = true, nullable = false)
@@ -97,6 +104,9 @@ class Brochure(
         set(value) {
             permalink = value?.removePrefix("/")
         }
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
 }
 
 /**
@@ -114,11 +124,14 @@ class Memo(
     @Slug
     @Column(unique = true, nullable = false)
     var permalink: String? = null
-) : ISluggable {
+) : ISluggable, Valued {
     /** Issued by the insert. It is 0 until then, not null. */
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     var id: Long = 0
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(title)
 }
 
 /**
@@ -128,6 +141,7 @@ class Memo(
  * @param entityManagerFactory The factory of the application under test.
  * @param jdbc                 Reads and changes rows without Hibernate.
  */
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 @SpringBootTest(classes = [CascadeTestApplication::class])
 class LegacySlugSupportIT(
     entityManagerFactory: EntityManagerFactory,

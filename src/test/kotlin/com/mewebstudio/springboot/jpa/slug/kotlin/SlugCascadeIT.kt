@@ -30,6 +30,7 @@ import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import org.springframework.test.context.TestConstructor
 
 /** What the entities have in common that differ in their identifiers. */
 @MappedSuperclass
@@ -57,7 +58,10 @@ class LoanedArticle(
     @ManyToOne(fetch = FetchType.LAZY)
     var category: Category? = null,
     var title: String = ""
-) : LinkedArticle()
+) : LinkedArticle(), Valued {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(shelfMark, category, title)
+}
 
 /**
  * Built from a related entity. The composite identifier is spread over the properties of the entity.
@@ -80,7 +84,10 @@ class ShelvedArticle(
     @ManyToOne(fetch = FetchType.LAZY)
     var category: Category? = null,
     var title: String = ""
-) : LinkedArticle()
+) : LinkedArticle(), Valued {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(room, number, category, title)
+}
 
 /**
  * Built from a related entity that Hibernate loads together with it. One part of the composite identifier is called
@@ -104,7 +111,10 @@ class TenantArticle(
     @ManyToOne
     var category: Category? = null,
     var title: String = ""
-) : LinkedArticle()
+) : LinkedArticle(), Valued {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(tenant, id, category, title)
+}
 
 /**
  * A composite identifier that cannot be told from another one by its text, and that is not comparable.
@@ -152,7 +162,10 @@ class SignedArticle(
     @ManyToOne(fetch = FetchType.LAZY)
     var category: Category? = null,
     var title: String = ""
-) : LinkedArticle()
+) : LinkedArticle(), Valued {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(key, category, title)
+}
 
 /**
  * Leaves the types of the identifier and of the version to its entities.
@@ -188,7 +201,10 @@ class KeyedArticle(
     @ManyToOne(fetch = FetchType.LAZY)
     var category: Category? = null,
     var title: String = ""
-) : Keyed<String, Int>(key)
+) : Keyed<String, Int>(key), Valued {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(key, category, title)
+}
 
 /**
  * Proves that slugs follow the entities that they are built from, in the presence of manual slugs and of other
@@ -198,6 +214,7 @@ class KeyedArticle(
  * @param entityManagerFactory The factory of the application under test.
  * @param jdbc                 Reads and changes rows without Hibernate.
  */
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 @SpringBootTest(
     classes = [CascadeTestApplication::class],
     properties = ["spring.datasource.hikari.maximum-pool-size=2", "spring.datasource.hikari.connection-timeout=5000"]
@@ -338,7 +355,7 @@ class SlugCascadeIT(
     fun `an error during the refresh reaches the caller and undoes the update`() {
         val category = persist(Category("Tech"))
         persist(Article(category, "News"))
-        withoutTable("articles") {
+        withoutArticles {
             assertThatThrownBy { rename(category, "Science") }
                 .hasStackTraceContaining("relation \"articles\" does not exist")
         }
@@ -417,6 +434,7 @@ class SlugCascadeIT(
     @Test
     fun `keeps manual slugs built from a computed property`() {
         val category = persist(Category("Tech"))
+        assertThat(category.label).isEqualTo("Tech label")
         val manual = persist(LabelledArticle(category, "News").apply { slug = "my-slug" })
         val generated = persist(LabelledArticle(category, "News"))
         assertThat(storedSlug(generated)).isEqualTo("tech-label-news")

@@ -5,6 +5,7 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.TestConstructor
 
 /**
  * Proves that a generator registered by the application decides what a slug looks like and what counts as generated.
@@ -13,6 +14,7 @@ import org.springframework.jdbc.core.JdbcTemplate
  * @param entityManagerFactory The factory of the application under test.
  * @param jdbc                 Reads and changes rows without Hibernate.
  */
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 @SpringBootTest(classes = [CustomGeneratorTestApplication::class])
 class CustomGeneratorIT(
     entityManagerFactory: EntityManagerFactory,

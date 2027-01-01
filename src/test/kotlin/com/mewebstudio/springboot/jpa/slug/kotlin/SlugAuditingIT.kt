@@ -21,6 +21,7 @@ import org.springframework.data.jpa.domain.support.AuditingEntityListener
 import org.springframework.data.jpa.repository.config.EnableJpaAuditing
 import org.springframework.jdbc.core.JdbcTemplate
 import java.time.Instant
+import org.springframework.test.context.TestConstructor
 
 /** Audits its entities. */
 @Configuration
@@ -42,7 +43,7 @@ abstract class Audited(
     var id: String = "",
     @SlugSource
     var title: String = ""
-) : ISluggable {
+) : ISluggable, Valued {
     /** Set by the auditing. */
     @CreatedDate
     var createdAt: Instant? = null
@@ -51,6 +52,9 @@ abstract class Audited(
     @Slug
     @Column(unique = true, nullable = false)
     var permalink: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
 }
 
 /**
@@ -83,6 +87,7 @@ class AuditedHandover(id: String = "", title: String = "") : Audited(id, title)
  * @param jdbc                 Reads and changes rows without Hibernate.
  */
 @ExtendWith(OutputCaptureExtension::class)
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 @SpringBootTest(classes = [AuditingTestApplication::class])
 class SlugAuditingIT(
     entityManagerFactory: EntityManagerFactory,

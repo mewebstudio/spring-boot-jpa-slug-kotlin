@@ -570,7 +570,7 @@ mvn verify -Dgpg.skip -Pspring-boot-3  # Spring Boot 3.5
 - The library works with one `EntityManagerFactory`: the only one, the primary one, or else the one with the bean name `entityManagerFactory`. If there is none of these, start-up fails with a message that says so.
 - Hibernate has to create its entity listeners through Spring. Spring Boot sets this up unless you turn it off.
 - Entities that an `EntityManager` of your own persists outside a Spring transaction are compared with the database only, not with each other.
-- Savepoints: rolling back to one does not change what Hibernate has in memory. After that, call `EntityManager.clear()`, which also frees the slugs of the discarded entities. Otherwise, Hibernate still inserts entities that were persisted after the savepoint and not flushed, so they keep their slugs.
+- Rolling back to a savepoint does not change what Hibernate has in memory. After that, call `EntityManager.clear()`, which also frees the slugs of the discarded entities. Otherwise, Hibernate still inserts entities that were persisted after the savepoint and not flushed, so they keep their slugs.
 - An entity whose insert was discarded gets a new slug if necessary when you `persist` it again. With `merge`, its slug counts as assigned by the application.
 - A slug that was generated before a query, and replaced before Hibernate wrote it, is not available to other entities until the end of the transaction. They get a suffix.
 - The other columns of a unique constraint are compared as the entities have them. If the database rounds or truncates values, two of them can become equal only there, and the insert fails at the constraint.

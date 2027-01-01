@@ -496,7 +496,7 @@ class SlugCascadeListener(
             update.set(slug, builder.parameter(String::class.java, "newSlug"))
 
             val conditions = mutableListOf<Predicate>(
-                // The path does not know the type is a generic property: it says Object, which Hibernate 7 rejects
+                // For a generic property, the path only knows Object as the type, which Hibernate 7 rejects
                 builder.equal(
                     root.get<Any>(mapping.idProperty),
                     builder.parameter(entry.persister.identifierType.returnedClass, "id")

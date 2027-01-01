@@ -15,6 +15,7 @@ import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.TestConstructor
 
 /**
  * Runs the library in a Spring Boot context against PostgreSQL, with the listener declared exactly as the README
@@ -24,6 +25,7 @@ import org.springframework.jdbc.core.JdbcTemplate
  * @param jdbc                 Reads and changes rows without Hibernate.
  * @property slugConfiguration Offers the check for existing slugs.
  */
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 @SpringBootTest(classes = [SlugTestApplication::class])
 class SlugLibraryIT(
     entityManagerFactory: EntityManagerFactory,
@@ -337,12 +339,12 @@ class SlugLibraryIT(
 
     @Test
     fun `slugExists propagates database errors to the caller of persist`() {
-        withoutTable("posts") {
-            assertThatThrownBy { slugConfiguration.slugExists(Post::class, "hello-world", null) }
-                .hasStackTraceContaining("relation \"posts\" does not exist")
-            assertThatThrownBy { persist(Post("Hello World")) }
+        withoutArticles {
+            assertThatThrownBy { slugConfiguration.slugExists(Article::class, "hello-world", null) }
+                .hasStackTraceContaining("relation \"articles\" does not exist")
+            assertThatThrownBy { persist(Article(title = "Hello World")) }
                 .isInstanceOf(SlugOperationException::class.java)
-                .hasStackTraceContaining("relation \"posts\" does not exist")
+                .hasStackTraceContaining("relation \"articles\" does not exist")
         }
     }
 

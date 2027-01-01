@@ -25,10 +25,11 @@ import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.jdbc.core.JdbcTemplate
 import java.io.Serializable
+import org.springframework.test.context.TestConstructor
 
 /**
  * Field access. The database sequence issues the id after the slug has been generated, and it is never null.
- *
+ *w
  * @property title     The source of the slug.
  * @property permalink The slug.
  */
@@ -41,7 +42,7 @@ class Bookmark(
     @Slug
     @Column(unique = true, nullable = false)
     var permalink: String? = null
-) : ISluggable {
+) : ISluggable, Valued {
     /** Issued by a sequence. It is 0 until then, not null. */
     @Id
     @GeneratedValue(strategy = GenerationType.SEQUENCE)
@@ -49,6 +50,9 @@ class Bookmark(
 
     /** Not part of the slug: a change of it must leave the slug alone. */
     var note: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(title, note)
 }
 
 /**
@@ -67,11 +71,14 @@ class Bulletin(
     var locale: String = "",
     @SlugSource
     var title: String = ""
-) : ISluggable {
+) : ISluggable, Valued {
     /** The slug, in a column of another name. The annotation is on the getter. */
     @get:Slug
     @get:Column(name = "url_slug", nullable = false)
     var permalink: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(code, locale, title)
 }
 
 /**
@@ -87,11 +94,14 @@ abstract class Linkable(
     var id: String = "",
     @SlugSource
     var title: String = ""
-) : ISluggable {
+) : ISluggable, Valued {
     /** The slug. */
     @Slug
     @Column(unique = true, nullable = false)
     var permalink: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
 }
 
 /**
@@ -129,11 +139,14 @@ abstract class Event(
     var id: String = "",
     @SlugSource
     var title: String = ""
-) : ISluggable {
+) : ISluggable, Valued {
     /** The slug. */
     @Slug
     @Column(unique = true, nullable = false)
     var permalink: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title)
 }
 
 /**
@@ -168,11 +181,14 @@ class Volume(
     var id: String = "",
     @SlugSource
     var name: String = ""
-) : ISluggable {
+) : ISluggable, Valued {
     /** The slug. */
     @Slug
     @Column(unique = true, nullable = false)
     var handle: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, name)
 }
 
 /**
@@ -194,11 +210,14 @@ class Chapter(
     @ManyToOne(fetch = FetchType.LAZY)
     var volume: Volume? = null,
     var title: String = ""
-) : ISluggable {
+) : ISluggable, Valued {
     /** The slug. */
     @Slug
     @Column(nullable = false)
     var anchor: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(code, locale, volume, title)
 }
 
 /**
@@ -227,11 +246,14 @@ class Loan(
     var shelfMark: ShelfMark = ShelfMark(),
     @SlugSource
     var title: String = ""
-) : ISluggable {
+) : ISluggable, Valued {
     /** The slug. */
     @Slug
     @Column(unique = true, nullable = false)
     var permalink: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(shelfMark, title)
 }
 
 /**
@@ -252,11 +274,14 @@ class Seat(
     var number: Int = 0,
     @SlugSource
     var title: String = ""
-) : ISluggable {
+) : ISluggable, Valued {
     /** The slug. */
     @Slug
     @Column(unique = true, nullable = false)
     var permalink: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(room, number, title)
 }
 
 /**
@@ -288,11 +313,14 @@ class Invitation(
     var id: Long = 0,
     @SlugSource
     var title: String = ""
-) : ISluggable {
+) : ISluggable, Valued {
     /** The slug. */
     @Slug
     @Column(unique = true, nullable = false)
     var permalink: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(tenant, id, title)
 }
 
 /**
@@ -311,7 +339,7 @@ class Parcel(
     var id: String = "",
     var title: String = "",
     var weight: Int = 0
-) : ISluggable {
+) : ISluggable, Valued {
     /** The second part of the slug. Hibernate reads it together with the entity. */
     @Formula("case when weight > 10 then 'large' else 'small' end")
     var size: String? = null
@@ -320,6 +348,9 @@ class Parcel(
     @Slug
     @Column(unique = true, nullable = false)
     var permalink: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id, title, weight)
 }
 
 /**
@@ -338,11 +369,14 @@ class Coupon(
     @SlugSource
     var title: String = "",
     var id: Int = 0
-) : ISluggable {
+) : ISluggable, Valued {
     /** The slug. */
     @Slug
     @Column(unique = true, nullable = false)
     var permalink: String? = null
+
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(code, title, id)
 }
 
 /**
@@ -356,7 +390,10 @@ class Coupon(
 class Counter(
     @Id
     var id: String = ""
-)
+) : Valued {
+    /** @return What the application has set, apart from the slug. */
+    override fun values() = listOf(id)
+}
 
 /**
  * Proves that the property for the slug and the identifier can have any name and be declared in any place. Runs in a
@@ -366,6 +403,7 @@ class Counter(
  * @param jdbc                 Reads and changes rows without Hibernate.
  * @property slugConfiguration Offers the check for existing slugs.
  */
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 @SpringBootTest(classes = [CascadeTestApplication::class])
 class SlugAnnotationIT(
     entityManagerFactory: EntityManagerFactory,
@@ -405,7 +443,7 @@ class SlugAnnotationIT(
      * @param oneTransaction Whether all of them are saved in the same transaction, or each in its own.
      * @param entities       The entities.
      */
-    private fun saveAll(oneTransaction: Boolean, vararg entities: Any) {
+    private fun saveAll(oneTransaction: Boolean, vararg entities: Valued) {
         if (oneTransaction) inTransaction { entities.forEach(entityManager::persist) } else entities.forEach(::persist)
     }
 
@@ -508,6 +546,7 @@ class SlugAnnotationIT(
         assertThat(generated.map(::anchorOf))
             .containsExactlyInAnyOrder("science-news", "science-news", "science-news-2")
         assertThat(anchorOf(manual)).isEqualTo("my-slug")
+        assertThat(stored(volume).handle).isEqualTo("science")
     }
 
     @Test

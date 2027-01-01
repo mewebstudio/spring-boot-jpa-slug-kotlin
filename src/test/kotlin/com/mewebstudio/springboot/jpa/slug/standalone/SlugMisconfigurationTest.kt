@@ -31,6 +31,7 @@ import org.junit.jupiter.params.provider.MethodSource
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
 import kotlin.reflect.KClass
+import kotlin.reflect.jvm.javaType
 
 /** The message for an entity that never gets a slug, because nothing calls the listener for it. */
 internal const val WITHOUT_LISTENER = "{} implements ISluggable, but SlugListener is not registered for it: " +
@@ -175,16 +176,10 @@ class SourceWithoutInterface(
     var title: String = ""
 )
 
-/**
- * Has a source for a slug, but no property for it.
- *
- * @property title The source of the slug.
- */
+/** Has a source for a slug, but no property for it. */
 @Entity
-class WithoutSlug(
-    @SlugSource
-    var title: String = ""
-) : Identified()
+@SlugSource("id")
+class WithoutSlug : Identified()
 
 /**
  * Does not mention the listener.
@@ -423,7 +418,8 @@ class PermanentSlug(
 class SlugMisconfigurationTest {
     @Test
     fun `accepts one annotated property`() {
-        assertThat(entitiesOf(Correct::class.java)).containsExactly("Correct")
+        assertThat(propertiesOf(Correct::class.java))
+            .containsExactlyInAnyOrder(Correct::id.name, Correct::title.name, Correct::permalink.name)
     }
 
     @ParameterizedTest
@@ -434,13 +430,17 @@ class SlugMisconfigurationTest {
 
     @Test
     fun `accepts computed properties next to the slug and elsewhere`() {
-        assertThat(entitiesOf(WithFormula::class.java, UnrelatedWithFormula::class.java))
-            .containsExactlyInAnyOrder("WithFormula", "UnrelatedWithFormula")
+        assertThat(propertiesOf(WithFormula::class.java, UnrelatedWithFormula::class.java)).containsExactlyInAnyOrder(
+            WithFormula::id.name, WithFormula::title.name, WithFormula::permalink.name, WithFormula::heading.name
+        )
+        assertThat(propertiesOf(UnrelatedWithFormula::class.java, WithFormula::class.java))
+            .containsExactlyInAnyOrder(UnrelatedWithFormula::id.name, UnrelatedWithFormula::slug.name)
     }
 
     @Test
     fun `accepts a slug that is only written on insert`() {
-        assertThat(entitiesOf(PermanentSlug::class.java)).containsExactly("PermanentSlug")
+        assertThat(propertiesOf(PermanentSlug::class.java))
+            .containsExactlyInAnyOrder(PermanentSlug::id.name, PermanentSlug::permalink.name)
     }
 
     @Test
@@ -450,8 +450,8 @@ class SlugMisconfigurationTest {
 
     @Test
     fun `lets subclasses complete an abstract entity`() {
-        assertThat(entitiesOf(Outline::class.java, Completed::class.java))
-            .containsExactlyInAnyOrder("Outline", "Completed")
+        assertThat(propertiesOf(Completed::class.java, Outline::class.java))
+            .containsExactlyInAnyOrder(Completed::id.name, Completed::permalink.name)
     }
 
     @Test
@@ -540,6 +540,18 @@ class SlugMisconfigurationTest {
     private fun entitiesOf(vararg entities: Class<*>, mapping: String? = null): List<String> =
         withSessionFactory(*entities, mapping = mapping) { factory -> factory.metamodel.entities.map { it.name } }
 
+    /**
+     * Starts Hibernate and returns what it maps of an entity.
+     *
+     * @param entity The entity class.
+     * @param others The other entity classes that it needs.
+     * @return The names of its persistent properties, inherited ones included.
+     */
+    private fun propertiesOf(entity: Class<*>, vararg others: Class<*>): List<String> =
+        withSessionFactory(entity, *others) { factory ->
+            factory.metamodel.entity(entity).attributes.map { it.name }
+        }
+
     /** Holds the cases. */
     companion object {
         /** Opens the element that declares the listener in a mapping file. */
@@ -556,38 +568,45 @@ class SlugMisconfigurationTest {
          */
         @JvmStatic
         fun misconfigurations(): List<Arguments> = listOf(
-            arguments(TwoSlugs::class, "{} has more than one property marked with @Slug: [alias, permalink]"),
+            arguments(
+                TwoSlugs::class,
+                "{} has more than one property marked with @Slug: " +
+                    "[${TwoSlugs::alias.name}, ${TwoSlugs::permalink.name}]"
+            ),
             arguments(
                 TwoSlugsInHierarchy::class,
-                "{} has more than one property marked with @Slug: [alias, permalink]"
+                "{} has more than one property marked with @Slug: " +
+                    "[${TwoSlugsInHierarchy::alias.name}, ${TwoSlugsInHierarchy::permalink.name}]"
             ),
             arguments(
                 NumericSlug::class,
-                "@Slug on 'number' of {} is not possible: it has to be a String, but is a java.lang.Long"
+                "@Slug on '${NumericSlug::number.name}' of {} is not possible: it has to be a String, " +
+                    "but is a java.lang.Long"
             ),
             arguments(
                 TransientSlug::class,
-                "@Slug on 'permalink' of {} is not possible: " +
+                "@Slug on '${TransientSlug::permalink.name}' of {} is not possible: " +
                     "it is not a persistent property with a column of its own, or it is the identifier"
             ),
             arguments(
                 SlugAsFormula::class,
-                "@Slug on 'permalink' of {} is not possible: " +
+                "@Slug on '${SlugAsFormula::permalink.name}' of {} is not possible: " +
                     "it is not a persistent property with a column of its own, or it is the identifier"
             ),
             arguments(
                 ReadOnlySlug::class,
-                "The slug of {} would never be stored: its property 'permalink' is mapped with insertable = false " +
-                    "and updatable = false. Remove one of the two"
+                "The slug of {} would never be stored: its property '${ReadOnlySlug::permalink.name}' is mapped with " +
+                    "insertable = false and updatable = false. Remove one of the two"
             ),
             arguments(
                 SlugAsIdentifier::class,
-                "@Slug on 'code' of {} is not possible: " +
+                "@Slug on '${SlugAsIdentifier::code.name}' of {} is not possible: " +
                     "it is not a persistent property with a column of its own, or it is the identifier"
             ),
             arguments(
                 SlugInEmbeddedObject::class,
-                "@Slug on [permalink] of ${Address::class.java.name} is not possible: " +
+                "@Slug on [${Address::permalink.name}] of " +
+                    "${SlugInEmbeddedObject::address.returnType.javaType.typeName} is not possible: " +
                     "{} has to declare its slug itself, not in an embedded object"
             ),
             arguments(SlugWithoutInterface::class, WITHOUT_INTERFACE),
